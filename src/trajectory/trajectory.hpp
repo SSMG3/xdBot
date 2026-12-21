@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Geode/Prelude.hpp>
+#include <Geode/utils/cocos.hpp>
 #include <Geode/binding/EffectGameObject.hpp>
 #include <Geode/binding/GJBaseGameLayer.hpp>
 #include <Geode/binding/PlayLayer.hpp>
@@ -70,6 +71,7 @@ public:
     static cocos2d::CCDrawNode* trajectoryNode(bool create = true);
     static void initForLayer(PlayLayer* pl);
     static void uninit();
+    static void shutdown();
     static void updateTrajectory(PlayLayer* pl);
 
     static PredictionResult simulate(
@@ -127,9 +129,11 @@ public:
     cocos2d::ccColor4F color3;
 
     TrajectoryNode* m_node = nullptr;
+    PlayLayer* m_owner = nullptr;
+    bool m_closing = false;
 
     struct ObjSnapshot {
-        GameObject* obj = nullptr;
+        geode::Ref<GameObject> obj;
         RingObject* ring = nullptr;
         EffectGameObject* effect = nullptr;
         bool isActivated = false;

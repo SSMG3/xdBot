@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -14,8 +15,13 @@ constexpr int kTimingModelVersion = 2600;
 constexpr int kMaxButton = 3;
 constexpr double kGraceSeconds = 3.0;
 constexpr uint64_t kRewindTolerance = 4;
-constexpr size_t kCoreShiftCount = 9;
-constexpr uint64_t kGradientMargin = 12;
+constexpr int kMaxInputShift = 8;
+constexpr int kFixShiftWindow = 12;
+constexpr double kBaseTolerance = 0.3;
+constexpr int kSustain = 2;
+constexpr uint64_t kMinAgree = 6;
+constexpr uint64_t kReliableAgree = 20;
+constexpr size_t kMinTraceSamples = 30;
 
 enum class Era { Current, Legacy, Other };
 
@@ -200,8 +206,8 @@ Report analyze(std::vector<In> const& inputs, std::vector<Fx> const& fixes, doub
     return repair(inputsCopy, fixesCopy, framerate);
 }
 
-template <class In, class Fx>
-size_t shiftFrames(std::vector<In>& inputs, std::vector<Fx>& fixes, int delta) {
+template <class In>
+size_t shiftInputs(std::vector<In>& inputs, int delta) {
     size_t clamped = 0;
 
     for (auto& input : inputs) {
@@ -220,6 +226,13 @@ size_t shiftFrames(std::vector<In>& inputs, std::vector<Fx>& fixes, int delta) {
         input.frame = static_cast<decltype(input.frame)>(value);
     }
 
+    return clamped;
+}
+
+template <class Fx>
+size_t shiftFixes(std::vector<Fx>& fixes, int delta) {
+    size_t clamped = 0;
+
     for (auto& fix : fixes) {
         int64_t value = static_cast<int64_t>(fix.frame) + delta;
         if (value < 0) {
@@ -231,6 +244,11 @@ size_t shiftFrames(std::vector<In>& inputs, std::vector<Fx>& fixes, int delta) {
     }
 
     return clamped;
+}
+
+template <class In, class Fx>
+size_t shiftFrames(std::vector<In>& inputs, std::vector<Fx>& fixes, int delta) {
+    return shiftInputs(inputs, delta) + shiftFixes(fixes, delta);
 }
 
 enum class FixStyle { None, Input, Frame };
@@ -253,89 +271,230 @@ FixStyle inferFixStyle(std::vector<In> const& inputs, std::vector<Fx> const& fix
     return matching * 10 >= fixes.size() * 9 ? FixStyle::Input : FixStyle::Frame;
 }
 
-struct Trial {
-    int shift = 0;
-    bool reachedEnd = false;
-    uint64_t frame = 0;
+struct Sample {
+    int64_t frame = 0;
+    float x1 = 0.f;
+    float y1 = 0.f;
+    float x2 = 0.f;
+    float y2 = 0.f;
+    bool dual = false;
 };
 
-struct Decision {
-    int shift = 0;
-    bool baselineOk = false;
-    bool verified = false;
-    bool improved = false;
-    uint64_t baselineFrame = 0;
-    uint64_t chosenFrame = 0;
-    bool tested = false;
+class Trace {
+  public:
+    void clear() {
+        m_samples.clear();
+    }
+
+    void add(Sample const& sample) {
+        if (m_samples.empty() || m_samples.back().frame < sample.frame) {
+            m_samples.push_back(sample);
+            return;
+        }
+
+        auto it = std::lower_bound(
+            m_samples.begin(), m_samples.end(), sample.frame, [](Sample const& s, int64_t f) {
+                return s.frame < f;
+            });
+
+        if (it != m_samples.end() && it->frame == sample.frame)
+            *it = sample;
+        else
+            m_samples.insert(it, sample);
+    }
+
+    bool find(int64_t frame, Sample& out) const {
+        auto it = std::lower_bound(
+            m_samples.begin(), m_samples.end(), frame, [](Sample const& s, int64_t f) {
+                return s.frame < f;
+            });
+        if (it == m_samples.end() || it->frame != frame)
+            return false;
+
+        out = *it;
+        return true;
+    }
+
+    bool empty() const {
+        return m_samples.empty();
+    }
+
+    size_t size() const {
+        return m_samples.size();
+    }
+
+    int64_t firstFrame() const {
+        return m_samples.empty() ? 0 : m_samples.front().frame;
+    }
+
+    int64_t lastFrame() const {
+        return m_samples.empty() ? 0 : m_samples.back().frame;
+    }
+
+    std::vector<Sample> const& samples() const {
+        return m_samples;
+    }
+
+  private:
+    std::vector<Sample> m_samples;
 };
 
-inline std::vector<int> candidateShifts() {
-    return {0, -2, 2, -1, 1, -3, 3, -4, 4, -5, 5, -6, 6, -7, 7, -8, 8};
+template <class Fx>
+Trace traceFromFixes(std::vector<Fx> const& fixes) {
+    Trace trace;
+    for (auto const& fix : fixes) {
+        Sample sample;
+        sample.frame = fix.frame;
+        sample.x1 = fix.p1.pos.x;
+        sample.y1 = fix.p1.pos.y;
+        sample.x2 = fix.p2.pos.x;
+        sample.y2 = fix.p2.pos.y;
+        trace.add(sample);
+    }
+    return trace;
 }
 
-inline bool betterTrial(Trial const& a, Trial const& b) {
-    if (a.reachedEnd != b.reachedEnd)
-        return a.reachedEnd;
+inline double tolerance(double framerate) {
+    if (!std::isfinite(framerate) || framerate <= 0.0)
+        framerate = 240.0;
 
-    if (a.frame != b.frame)
-        return a.frame > b.frame;
-
-    return std::abs(a.shift) < std::abs(b.shift);
+    return std::max(0.05, kBaseTolerance * 240.0 / framerate);
 }
 
-inline Decision decide(std::vector<Trial> const& trials, double framerate) {
-    Decision decision;
-    if (trials.empty())
-        return decision;
+inline double sampleError(Sample const& actual, Sample const& recorded) {
+    double dx = static_cast<double>(actual.x1) - recorded.x1;
+    double dy = static_cast<double>(actual.y1) - recorded.y1;
+    double error = std::sqrt(dx * dx + dy * dy);
 
-    decision.tested = true;
+    if (actual.dual) {
+        double dx2 = static_cast<double>(actual.x2) - recorded.x2;
+        double dy2 = static_cast<double>(actual.y2) - recorded.y2;
+        error = std::max(error, std::sqrt(dx2 * dx2 + dy2 * dy2));
+    }
 
-    Trial const* baseline = nullptr;
-    for (auto const& trial : trials) {
-        if (trial.shift == 0) {
-            baseline = &trial;
-            break;
+    return error;
+}
+
+struct ShiftState {
+    int shift = 0;
+    bool alive = true;
+    int streak = 0;
+    uint64_t agree = 0;
+    int64_t lastGood = -1;
+    int64_t failFrame = -1;
+};
+
+struct Alignment {
+    bool valid = false;
+    int shift = 0;
+    uint64_t agree = 0;
+    int64_t lastGood = -1;
+    int64_t failFrame = -1;
+    bool alive = false;
+};
+
+class AlignmentMonitor {
+  public:
+    void start(Trace const* recorded, double framerate, int window = kFixShiftWindow) {
+        m_recorded = recorded;
+        m_tolerance = tolerance(framerate);
+        m_states.clear();
+        m_observed = 0;
+
+        for (int shift = -window; shift <= window; ++shift) {
+            ShiftState state;
+            state.shift = shift;
+            m_states.push_back(state);
         }
     }
 
-    if (baseline) {
-        decision.baselineFrame = baseline->frame;
-        decision.baselineOk = baseline->reachedEnd;
-        decision.chosenFrame = baseline->frame;
+    void observe(Sample const& actual) {
+        if (!m_recorded)
+            return;
+
+        ++m_observed;
+
+        for (auto& state : m_states) {
+            if (!state.alive)
+                continue;
+
+            Sample recorded;
+            if (!m_recorded->find(actual.frame - state.shift, recorded))
+                continue;
+
+            if (sampleError(actual, recorded) <= m_tolerance) {
+                state.streak = 0;
+                ++state.agree;
+                state.lastGood = actual.frame;
+                continue;
+            }
+
+            if (state.streak == 0)
+                state.failFrame = actual.frame;
+
+            if (++state.streak >= kSustain)
+                state.alive = false;
+        }
     }
 
-    if (decision.baselineOk) {
-        decision.verified = true;
-        return decision;
+    size_t aliveCount() const {
+        size_t count = 0;
+        for (auto const& state : m_states)
+            count += state.alive ? 1 : 0;
+        return count;
     }
 
-    Trial const* best = &trials.front();
-    for (auto const& trial : trials) {
-        if (betterTrial(trial, *best))
-            best = &trial;
+    bool allDead() const {
+        return !m_states.empty() && aliveCount() == 0;
     }
 
-    if (best->shift == 0)
-        return decision;
-
-    uint64_t margin = static_cast<uint64_t>(std::max(1.0, std::round(framerate * 0.1)));
-
-    if (best->reachedEnd) {
-        decision.shift = best->shift;
-        decision.verified = true;
-        decision.improved = true;
-        decision.chosenFrame = best->frame;
-        return decision;
+    uint64_t observed() const {
+        return m_observed;
     }
 
-    if (!baseline || best->frame > baseline->frame + margin) {
-        decision.shift = best->shift;
-        decision.improved = true;
-        decision.chosenFrame = best->frame;
+    Alignment best() const {
+        Alignment out;
+        ShiftState const* winner = nullptr;
+
+        for (auto const& state : m_states) {
+            if (state.agree < kMinAgree)
+                continue;
+
+            if (!winner || better(state, *winner))
+                winner = &state;
+        }
+
+        if (!winner)
+            return out;
+
+        out.valid = true;
+        out.shift = winner->shift;
+        out.agree = winner->agree;
+        out.lastGood = winner->lastGood;
+        out.failFrame = winner->alive ? -1 : winner->failFrame;
+        out.alive = winner->alive;
+        return out;
     }
 
-    return decision;
-}
+  private:
+    static bool better(ShiftState const& a, ShiftState const& b) {
+        if (a.alive != b.alive)
+            return a.alive;
+
+        if (a.lastGood != b.lastGood)
+            return a.lastGood > b.lastGood;
+
+        if (a.agree != b.agree)
+            return a.agree > b.agree;
+
+        return std::abs(a.shift) < std::abs(b.shift);
+    }
+
+    Trace const* m_recorded = nullptr;
+    double m_tolerance = kBaseTolerance;
+    std::vector<ShiftState> m_states;
+    uint64_t m_observed = 0;
+};
 
 inline uint64_t graceFrames(double framerate) {
     if (!std::isfinite(framerate) || framerate <= 0.0)
@@ -408,77 +567,567 @@ class TrialWatch {
     uint64_t m_peak = 0;
 };
 
-class TrialPlanner {
+struct Edit {
+    size_t index = 0;
+    int delta = 0;
+};
+
+struct Candidate {
+    int inputShift = 0;
+    int fixShift = 0;
+    std::vector<Edit> edits;
+    bool withFixes = false;
+    bool abortOnDivergence = false;
+};
+
+struct Outcome {
+    bool reachedEnd = false;
+    uint64_t progress = 0;
+    bool traced = false;
+    int alignShift = 0;
+    uint64_t alignAgree = 0;
+};
+
+struct Decision {
+    bool tested = false;
+    bool verified = false;
+    bool changed = false;
+    bool improved = false;
+    bool pure = false;
+    bool baselineOk = false;
+    int inputShift = 0;
+    int fixShift = 0;
+    std::vector<Edit> edits;
+    uint64_t baselineProgress = 0;
+    uint64_t finalProgress = 0;
+    size_t trials = 0;
+};
+
+inline std::vector<int> globalOrder(int hint) {
+    std::vector<int> order;
+    for (int shift = -kMaxInputShift; shift <= kMaxInputShift; ++shift) {
+        if (shift != 0)
+            order.push_back(shift);
+    }
+
+    std::stable_sort(order.begin(), order.end(), [hint](int a, int b) {
+        int da = std::abs(a - hint);
+        int db = std::abs(b - hint);
+        if (da != db)
+            return da < db;
+        if (std::abs(a) != std::abs(b))
+            return std::abs(a) < std::abs(b);
+        return a < b;
+    });
+
+    return order;
+}
+
+template <class In>
+std::vector<In> applyCandidate(std::vector<In> const& base, Candidate const& candidate) {
+    auto out = base;
+
+    for (auto const& edit : candidate.edits) {
+        if (edit.index >= out.size())
+            continue;
+
+        int64_t frame = static_cast<int64_t>(out[edit.index].frame);
+        int64_t value = frame + edit.delta;
+        if (value < 1 && frame >= 1)
+            value = 1;
+        if (value < 0)
+            value = 0;
+
+        out[edit.index].frame = static_cast<decltype(out[edit.index].frame)>(value);
+    }
+
+    shiftInputs(out, candidate.inputShift);
+
+    std::stable_sort(out.begin(), out.end(), [](In const& a, In const& b) {
+        return a.frame < b.frame;
+    });
+
+    return out;
+}
+
+template <class Fx>
+std::vector<Fx> applyFixShift(std::vector<Fx> const& fixes, Candidate const& candidate) {
+    auto out = fixes;
+    shiftFixes(out, candidate.fixShift);
+    return out;
+}
+
+template <class In>
+class Planner {
   public:
-    TrialPlanner() : m_shifts(candidateShifts()), m_core(kCoreShiftCount) {}
+    struct Options {
+        bool traced = false;
+        bool hasFixes = false;
+        double framerate = 240.0;
+        size_t maxTrials = 90;
+        size_t maxLocalRounds = 6;
+        size_t localQueueLimit = 36;
+    };
 
-    explicit TrialPlanner(std::vector<int> shifts)
-        : m_shifts(std::move(shifts)), m_core(m_shifts.size()) {}
+    Planner(std::vector<In> base, Options options) : m_base(std::move(base)), m_options(options) {
+        if (!std::isfinite(m_options.framerate) || m_options.framerate <= 0.0)
+            m_options.framerate = 240.0;
 
-    bool empty() const {
-        return m_shifts.empty();
-    }
-
-    int current() const {
-        return m_shifts[m_index];
-    }
-
-    size_t index() const {
-        return m_index;
-    }
-
-    size_t total() const {
-        return m_shifts.size();
-    }
-
-    bool record(bool reachedEnd, uint64_t frame) {
-        m_trials.push_back({m_shifts[m_index], reachedEnd, frame});
-
-        if (reachedEnd || m_index + 1 >= m_shifts.size()) {
-            m_done = true;
-            return false;
-        }
-
-        if (m_index + 1 == m_core && !hasGradient()) {
-            m_done = true;
-            return false;
-        }
-
-        ++m_index;
-        return true;
+        m_minGain = std::max<uint64_t>(4, static_cast<uint64_t>(m_options.framerate * 0.025));
+        m_bigGain = std::max<uint64_t>(30, static_cast<uint64_t>(m_options.framerate * 0.5));
+        m_localWindow = static_cast<int64_t>(
+            std::max(60.0, std::round(m_options.framerate * (m_options.traced ? 0.4 : 0.7))));
+        m_margin = static_cast<uint64_t>(std::max(1.0, std::round(m_options.framerate * 0.1)));
     }
 
     bool done() const {
-        return m_done;
+        return m_stage == Stage::Done;
     }
 
-    std::vector<Trial> const& trials() const {
+    size_t trials() const {
         return m_trials;
     }
 
-    Decision decide(double framerate) const {
-        return macro_repair::decide(m_trials, framerate);
+    std::string stageName() const {
+        switch (m_stage) {
+            case Stage::Baseline:
+                return "baseline";
+            case Stage::Global:
+                return "timing";
+            case Stage::Local:
+                return "local";
+            case Stage::Verify:
+                return "verify";
+            default:
+                return "done";
+        }
     }
 
-  private:
-    bool hasGradient() const {
-        if (m_trials.empty())
-            return false;
+    bool next(Candidate& out) {
+        while (!m_pending && m_stage != Stage::Done) {
+            if (m_base.empty()) {
+                m_stage = Stage::Done;
+                return false;
+            }
 
-        uint64_t baseline = m_trials.front().frame;
-        for (auto const& trial : m_trials) {
-            if (trial.frame > baseline + kGradientMargin)
-                return true;
+            if (m_stage == Stage::Global && m_globalIndex >= m_order.size()) {
+                finishGlobal();
+                continue;
+            }
+
+            if (m_stage == Stage::Local && m_localIndex >= m_localQueue.size()) {
+                finishLocalBatch();
+                continue;
+            }
+
+            switch (m_stage) {
+                case Stage::Baseline:
+                    out = makeCandidate(0, 0, {}, false);
+                    break;
+                case Stage::Global:
+                    out = globalCandidate(m_order[m_globalIndex]);
+                    break;
+                case Stage::Local:
+                    out = localCandidate(m_localQueue[m_localIndex]);
+                    break;
+                case Stage::Verify:
+                    out = verifyCandidate();
+                    break;
+                default:
+                    return false;
+            }
+
+            m_pending = true;
+            return true;
         }
 
         return false;
     }
 
-    std::vector<int> m_shifts;
-    size_t m_core = 0;
-    std::vector<Trial> m_trials;
-    size_t m_index = 0;
-    bool m_done = false;
+    void report(Outcome const& outcome) {
+        if (!m_pending)
+            return;
+
+        m_pending = false;
+        ++m_trials;
+
+        switch (m_stage) {
+            case Stage::Baseline:
+                onBaseline(outcome);
+                break;
+            case Stage::Global:
+                onGlobal(outcome);
+                break;
+            case Stage::Local:
+                onLocal(outcome);
+                break;
+            case Stage::Verify:
+                onVerify(outcome);
+                break;
+            default:
+                break;
+        }
+
+        if ((m_stage == Stage::Global || m_stage == Stage::Local) &&
+            m_trials >= m_options.maxTrials)
+            beginVerifyOrFinish();
+    }
+
+    Decision decision() const {
+        Decision d;
+        d.tested = m_trials > 0;
+        d.trials = m_trials;
+        d.baselineOk = m_baseline.reachedEnd && m_baselineFixShift == 0;
+        d.baselineProgress = m_baseline.progress;
+        d.inputShift = m_best.inputShift;
+        d.fixShift = m_best.fixShift;
+        d.edits = m_best.edits;
+        d.finalProgress = m_best.outcome.progress;
+        d.pure = m_options.traced && m_best.outcome.reachedEnd;
+        d.verified = m_verified;
+        d.changed = m_best.inputShift != 0 || m_best.fixShift != 0 || !m_best.edits.empty();
+        d.improved = !d.verified && d.changed &&
+                     m_best.outcome.progress > m_baseline.progress + m_margin;
+        return d;
+    }
+
+  private:
+    enum class Stage { Baseline, Global, Local, Verify, Done };
+
+    struct Best {
+        int inputShift = 0;
+        int fixShift = 0;
+        std::vector<Edit> edits;
+        Outcome outcome;
+    };
+
+    struct LocalBest {
+        Edit edit;
+        Outcome outcome;
+    };
+
+    static constexpr size_t kCoreShiftCount = 9;
+    static constexpr uint64_t kGradientMargin = 12;
+
+    Candidate makeCandidate(int inputShift,
+                            int fixShift,
+                            std::vector<Edit> edits,
+                            bool abortOnDivergence) const {
+        Candidate c;
+        c.inputShift = inputShift;
+        c.fixShift = fixShift;
+        c.edits = std::move(edits);
+        c.withFixes = !m_options.traced && m_options.hasFixes;
+        c.abortOnDivergence = abortOnDivergence && m_options.traced;
+        return c;
+    }
+
+    Candidate globalCandidate(int shift) const {
+        int fixShift = m_options.traced ? m_baselineFixShift : shift;
+        return makeCandidate(shift, fixShift, {}, true);
+    }
+
+    Candidate localCandidate(Edit const& edit) const {
+        auto edits = mergedEdits(m_best.edits, edit);
+        return makeCandidate(m_best.inputShift, m_best.fixShift, std::move(edits), true);
+    }
+
+    Candidate verifyCandidate() const {
+        Candidate c = makeCandidate(m_best.inputShift, m_best.fixShift, m_best.edits, false);
+        c.withFixes = m_options.hasFixes;
+        return c;
+    }
+
+    static std::vector<Edit> mergedEdits(std::vector<Edit> edits, Edit const& edit) {
+        for (auto& existing : edits) {
+            if (existing.index == edit.index) {
+                existing.delta += edit.delta;
+                return edits;
+            }
+        }
+        edits.push_back(edit);
+        return edits;
+    }
+
+    static bool better(Outcome const& a, Outcome const& b) {
+        if (a.reachedEnd != b.reachedEnd)
+            return a.reachedEnd;
+        return a.progress > b.progress;
+    }
+
+    void onBaseline(Outcome const& outcome) {
+        m_baseline = outcome;
+        bool reliable = outcome.traced && outcome.alignAgree >= kReliableAgree;
+        m_baselineFixShift = reliable ? outcome.alignShift : 0;
+
+        m_best = {};
+        m_best.fixShift = m_options.traced ? m_baselineFixShift : 0;
+        m_best.outcome = outcome;
+
+        if (outcome.reachedEnd) {
+            if (m_options.traced && m_baselineFixShift != 0 && m_options.hasFixes) {
+                m_stage = Stage::Verify;
+                return;
+            }
+
+            m_verified = true;
+            m_stage = Stage::Done;
+            return;
+        }
+
+        bool hinted = m_options.traced && outcome.traced && outcome.alignAgree >= kMinAgree;
+        m_hintApplied = hinted;
+        m_order = globalOrder(hinted ? outcome.alignShift : 0);
+
+        if (!m_options.traced) {
+            std::stable_sort(m_order.begin(), m_order.end(), [](int a, int b) {
+                return std::abs(a) == 2 && std::abs(b) != 2;
+            });
+        }
+
+        m_globalIndex = 0;
+        m_stage = Stage::Global;
+    }
+
+    void onGlobal(Outcome const& outcome) {
+        int shift = m_order[m_globalIndex];
+        ++m_globalIndex;
+
+        m_gradientSeen = m_gradientSeen || outcome.progress > m_baseline.progress + kGradientMargin;
+
+        if (m_options.traced && !m_hintApplied && outcome.traced &&
+            outcome.alignAgree >= kMinAgree) {
+            m_hintApplied = true;
+            reorderRemaining(outcome.alignShift);
+        }
+
+        if (better(outcome, m_best.outcome)) {
+            m_best.inputShift = shift;
+            if (m_options.traced)
+                m_best.fixShift =
+                    outcome.alignAgree >= kMinAgree ? outcome.alignShift : m_baselineFixShift;
+            else
+                m_best.fixShift = shift;
+            m_best.edits.clear();
+            m_best.outcome = outcome;
+        }
+
+        if (outcome.reachedEnd) {
+            finishGlobal();
+            return;
+        }
+
+        if (!m_options.traced && m_globalIndex == kCoreShiftCount && !m_gradientSeen)
+            finishGlobal();
+    }
+
+    void reorderRemaining(int hint) {
+        if (m_globalIndex >= m_order.size())
+            return;
+
+        std::stable_sort(m_order.begin() + static_cast<std::ptrdiff_t>(m_globalIndex),
+                         m_order.end(),
+                         [hint](int a, int b) {
+                             int da = std::abs(a - hint);
+                             int db = std::abs(b - hint);
+                             if (da != db)
+                                 return da < db;
+                             return std::abs(a) < std::abs(b);
+                         });
+    }
+
+    void finishGlobal() {
+        m_globalIndex = m_order.size();
+
+        if (m_best.outcome.reachedEnd) {
+            beginVerifyOrFinish();
+            return;
+        }
+
+        beginLocal();
+    }
+
+    void beginLocal() {
+        m_round = 0;
+        if (m_trials >= m_options.maxTrials || m_options.maxLocalRounds == 0) {
+            beginVerifyOrFinish();
+            return;
+        }
+
+        buildLocalQueue();
+        if (m_localQueue.empty()) {
+            beginVerifyOrFinish();
+            return;
+        }
+
+        m_stage = Stage::Local;
+    }
+
+    void buildLocalQueue() {
+        m_localQueue.clear();
+        m_localIndex = 0;
+        m_localBestGain = 0;
+        m_haveLocalBest = false;
+
+        std::vector<int64_t> working(m_base.size());
+        for (size_t i = 0; i < m_base.size(); ++i) {
+            int64_t frame = static_cast<int64_t>(m_base[i].frame);
+            for (auto const& edit : m_best.edits) {
+                if (edit.index == i)
+                    frame += edit.delta;
+            }
+            working[i] = frame + m_best.inputShift;
+        }
+
+        int64_t progress = static_cast<int64_t>(m_best.outcome.progress);
+        std::vector<size_t> indices;
+        for (size_t i = 0; i < m_base.size(); ++i) {
+            if (working[i] <= progress + 2 && working[i] >= progress - m_localWindow)
+                indices.push_back(i);
+        }
+
+        std::sort(indices.begin(), indices.end(), [&](size_t a, size_t b) {
+            if (working[a] != working[b])
+                return working[a] > working[b];
+            return a > b;
+        });
+
+        static constexpr int deltas[] = {-1, 1, -2, 2, -3, 3};
+
+        for (int delta : deltas) {
+            for (size_t index : indices) {
+                if (m_localQueue.size() >= m_options.localQueueLimit)
+                    return;
+
+                int64_t target = working[index] + delta;
+                if (target < 1)
+                    continue;
+
+                if (!respectsNeighbors(working, index, target))
+                    continue;
+
+                m_localQueue.push_back({index, delta});
+            }
+        }
+    }
+
+    bool respectsNeighbors(std::vector<int64_t> const& working, size_t index, int64_t target) const {
+        for (size_t i = index; i-- > 0;) {
+            if (sameChannel(m_base[i], m_base[index])) {
+                if (target < working[i])
+                    return false;
+                break;
+            }
+        }
+
+        for (size_t i = index + 1; i < m_base.size(); ++i) {
+            if (sameChannel(m_base[i], m_base[index])) {
+                if (target > working[i])
+                    return false;
+                break;
+            }
+        }
+
+        return true;
+    }
+
+    static bool sameChannel(In const& a, In const& b) {
+        return a.button == b.button && a.player2 == b.player2;
+    }
+
+    void onLocal(Outcome const& outcome) {
+        Edit edit = m_localQueue[m_localIndex];
+        ++m_localIndex;
+
+        uint64_t gain = outcome.progress > m_best.outcome.progress
+                            ? outcome.progress - m_best.outcome.progress
+                            : 0;
+
+        if (outcome.reachedEnd || gain >= m_bigGain) {
+            m_localBest = {edit, outcome};
+            m_haveLocalBest = true;
+            applyLocalBest();
+            return;
+        }
+
+        if (gain >= m_minGain && (!m_haveLocalBest || gain > m_localBestGain)) {
+            m_localBest = {edit, outcome};
+            m_localBestGain = gain;
+            m_haveLocalBest = true;
+        }
+
+        if (m_localIndex >= m_localQueue.size())
+            finishLocalBatch();
+    }
+
+    void applyLocalBest() {
+        m_best.edits = mergedEdits(m_best.edits, m_localBest.edit);
+        m_best.outcome = m_localBest.outcome;
+        m_haveLocalBest = false;
+        ++m_round;
+
+        if (m_best.outcome.reachedEnd || m_round >= m_options.maxLocalRounds ||
+            m_trials >= m_options.maxTrials) {
+            beginVerifyOrFinish();
+            return;
+        }
+
+        buildLocalQueue();
+        if (m_localQueue.empty())
+            beginVerifyOrFinish();
+    }
+
+    void finishLocalBatch() {
+        if (m_haveLocalBest) {
+            applyLocalBest();
+            return;
+        }
+
+        beginVerifyOrFinish();
+    }
+
+    void beginVerifyOrFinish() {
+        if (m_options.traced && m_options.hasFixes) {
+            m_stage = Stage::Verify;
+            return;
+        }
+
+        m_verified = m_best.outcome.reachedEnd;
+        m_stage = Stage::Done;
+    }
+
+    void onVerify(Outcome const& outcome) {
+        m_verified = outcome.reachedEnd;
+        m_stage = Stage::Done;
+    }
+
+    std::vector<In> m_base;
+    Options m_options;
+    Stage m_stage = Stage::Baseline;
+    bool m_pending = false;
+    size_t m_trials = 0;
+
+    Outcome m_baseline;
+    int m_baselineFixShift = 0;
+    Best m_best;
+    bool m_verified = false;
+
+    std::vector<int> m_order;
+    size_t m_globalIndex = 0;
+    bool m_gradientSeen = false;
+    bool m_hintApplied = false;
+
+    std::vector<Edit> m_localQueue;
+    size_t m_localIndex = 0;
+    LocalBest m_localBest;
+    uint64_t m_localBestGain = 0;
+    bool m_haveLocalBest = false;
+    size_t m_round = 0;
+
+    uint64_t m_minGain = 4;
+    uint64_t m_bigGain = 120;
+    uint64_t m_margin = 24;
+    int64_t m_localWindow = 96;
 };
 
 }

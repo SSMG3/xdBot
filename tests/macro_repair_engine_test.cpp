@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <limits>
 #include <random>
+#include <unordered_set>
 
 using namespace macro_repair;
 
@@ -160,67 +161,6 @@ static void testShift() {
     CHECK(in[0].frame == 3 && in[2].frame == 13 && fx[1].frame == 8);
 }
 
-static void testDecide() {
-    CHECK(!decide({}, 240).tested);
-
-    {
-        std::vector<Trial> t = {{0, true, 5000}};
-        auto d = decide(t, 240);
-        CHECK(d.baselineOk && d.verified && d.shift == 0 && !d.improved);
-    }
-    {
-        std::vector<Trial> t = {{0, false, 100}, {-2, true, 5000}};
-        auto d = decide(t, 240);
-        CHECK(d.verified && d.improved && d.shift == -2 && !d.baselineOk);
-    }
-    {
-        std::vector<Trial> t = {{0, false, 100}, {-2, false, 3000}, {2, false, 400}};
-        auto d = decide(t, 240);
-        CHECK(!d.verified && d.improved && d.shift == -2 && d.chosenFrame == 3000);
-    }
-    {
-        std::vector<Trial> t = {{0, false, 1000}, {-2, false, 1010}, {2, false, 900}};
-        auto d = decide(t, 240);
-        CHECK(!d.verified && !d.improved && d.shift == 0);
-    }
-    {
-        std::vector<Trial> t = {{0, false, 100}, {-2, true, 5000}, {2, true, 5000}};
-        auto d = decide(t, 240);
-        CHECK(d.shift == -2);
-    }
-    {
-        std::vector<Trial> t = {{0, false, 100}, {-3, false, 3000}, {-1, false, 3000}};
-        auto d = decide(t, 240);
-        CHECK(d.shift == -1);
-    }
-    {
-        std::vector<Trial> t = {{0, false, 1000}, {-2, false, 1000 + 24}};
-        auto d = decide(t, 240);
-        CHECK(!d.improved && d.shift == 0);
-        t = {{0, false, 1000}, {-2, false, 1000 + 25}};
-        d = decide(t, 240);
-        CHECK(d.improved && d.shift == -2);
-    }
-}
-
-static void testPlanner() {
-    TrialPlanner p;
-    CHECK(p.total() == 17 && p.current() == 0);
-    CHECK(p.record(false, 50) == true);
-    CHECK(p.current() == -2 && !p.done());
-    CHECK(p.record(true, 900) == false);
-    CHECK(p.done() && p.trials().size() == 2);
-    auto d = p.decide(240);
-    CHECK(d.shift == -2 && d.verified);
-
-    TrialPlanner q({0, 1});
-    CHECK(q.record(false, 10));
-    CHECK(!q.record(false, 20));
-    CHECK(q.done());
-    CHECK(q.decide(240).shift == 1 || q.decide(240).shift == 0);
-    CHECK(q.decide(240).improved == false);
-}
-
 static void testGraceFrames() {
     CHECK(graceFrames(240) == 720);
     CHECK(graceFrames(60) == 180);
@@ -277,31 +217,6 @@ static void testWatchInactiveIgnores() {
     CHECK(w.observe(0, false, false).signal == Signal::Running);
     w.start(10, 5);
     CHECK(w.active() && w.peak() == 0);
-}
-
-static void testPlannerGating() {
-    TrialPlanner flat;
-    CHECK(flat.record(false, 100));
-    for (int i = 1; i < 8; ++i)
-        CHECK(flat.record(false, 90));
-    CHECK(!flat.record(false, 100));
-    CHECK(flat.done() && flat.trials().size() == 9);
-
-    TrialPlanner slope;
-    CHECK(slope.record(false, 100));
-    CHECK(slope.record(false, 90));
-    CHECK(slope.record(false, 90));
-    CHECK(slope.record(false, 90));
-    CHECK(slope.record(false, 90));
-    CHECK(slope.record(false, 300));
-    CHECK(slope.record(false, 90));
-    CHECK(slope.record(false, 90));
-    CHECK(slope.record(false, 90));
-    CHECK(!slope.done() && slope.current() == -5);
-    for (int i = 0; i < 7; ++i)
-        CHECK(slope.record(false, 90));
-    CHECK(!slope.record(false, 90));
-    CHECK(slope.done() && slope.trials().size() == 17);
 }
 
 static void testShiftInputClamp() {
@@ -365,6 +280,751 @@ static void testFuzz() {
     }
 }
 
+
+namespace sim {
+
+constexpr float kSpeed = 1.3f;
+constexpr float kGravity = 0.35f;
+constexpr float kJump = 5.6f;
+constexpr float kSpikeHeight = 33.f;
+
+struct State {
+    float x = 0.f;
+    float y = 0.f;
+    float vy = 0.f;
+    bool grounded = true;
+    bool queued = false;
+};
+
+struct Spike {
+    float x0, x1, h;
+};
+
+struct Laser {
+    float x0, x1;
+    int from, to;
+};
+
+struct Level {
+    std::vector<Spike> spikes;
+    std::vector<Laser> lasers;
+    float endX = 0.f;
+};
+
+static bool step(State& s, Level const& lv, int index) {
+    if (s.grounded && s.queued) {
+        s.vy = kJump;
+        s.grounded = false;
+    }
+    s.queued = false;
+    s.vy -= kGravity;
+    s.y += s.vy;
+    if (s.y <= 0.f) {
+        s.y = 0.f;
+        s.vy = 0.f;
+        s.grounded = true;
+    }
+    s.x += kSpeed;
+
+    for (auto const& sp : lv.spikes)
+        if (s.x >= sp.x0 && s.x <= sp.x1 && s.y < sp.h)
+            return true;
+    for (auto const& l : lv.lasers)
+        if (s.x >= l.x0 && s.x <= l.x1 && (index < l.from || index > l.to))
+            return true;
+    return false;
+}
+
+struct Frame {
+    State before;
+    State after;
+};
+
+static std::vector<Frame> physical(Level const& lv, std::vector<int> const& presses, int steps) {
+    std::vector<Frame> out;
+    State s;
+    size_t next = 0;
+    for (int t = 0; t < steps; ++t) {
+        while (next < presses.size() && presses[next] == t) {
+            s.queued = true;
+            ++next;
+        }
+        Frame f;
+        f.before = s;
+        step(s, lv, t);
+        f.after = s;
+        out.push_back(f);
+    }
+    return out;
+}
+
+static Level buildLevel(std::vector<int> const& presses, int steps) {
+    Level empty;
+    empty.endX = 1e9f;
+    auto frames = physical(empty, presses, steps);
+
+    Level lv;
+    for (int p : presses) {
+        int first = -1, last = -1;
+        for (int t = p; t < p + 40 && t < steps; ++t) {
+            if (frames[t].after.y >= kSpikeHeight) {
+                if (first < 0) first = t;
+                last = t;
+            }
+        }
+        lv.spikes.push_back({frames[first].after.x, frames[last].after.x, kSpikeHeight});
+    }
+
+    for (size_t i : {size_t(3), size_t(6)}) {
+        int from = presses[i] + 45;
+        int to = from + 3;
+        lv.lasers.push_back({frames[from].after.x, frames[to].after.x, from, to});
+    }
+
+    lv.endX = frames[steps - 1].after.x;
+    return lv;
+}
+
+}
+
+struct Macro {
+    std::vector<In> inputs;
+    std::vector<FF> fixes;
+};
+
+static Macro recordOld(sim::Level const& lv, std::vector<int> const& presses, int steps, int c, int d, bool withFixes) {
+    Macro m;
+    for (int p : presses) {
+        m.inputs.emplace_back(static_cast<uint64_t>(p - d - c), 1, false, true);
+        m.inputs.emplace_back(static_cast<uint64_t>(p + 5 - d - c), 1, false, false);
+    }
+
+    if (withFixes) {
+        auto frames = sim::physical(lv, presses, steps);
+        int start = presses.front() - d;
+        for (int t = start; t < steps; ++t)
+            m.fixes.push_back(fix(t - c, frames[t].before.x, frames[t].before.y));
+    }
+    return m;
+}
+
+struct Harness {
+    sim::Level level;
+    std::vector<In> base;
+    std::vector<FF> fixes;
+    Trace trace;
+    bool traced = false;
+    size_t runs = 0;
+
+    Outcome run(Candidate const& c) {
+        ++runs;
+        auto inputs = applyCandidate(base, c);
+        std::vector<FF> active;
+        if (c.withFixes)
+            active = applyFixShift(fixes, c);
+
+        sim::State s;
+        size_t ia = 0, ifx = 0;
+        AlignmentMonitor mon;
+        if (traced)
+            mon.start(&trace, 240.0);
+
+        int maxFrame = static_cast<int>(inputs.back().frame) + 720;
+        bool dead = false, completed = false;
+        int stop = 0;
+
+        for (int f = 0; f <= maxFrame; ++f) {
+            while (ia < inputs.size() && inputs[ia].frame <= static_cast<uint64_t>(f)) {
+                if (inputs[ia].down && inputs[ia].button == 1)
+                    s.queued = true;
+                ++ia;
+            }
+            while (ifx < active.size() && active[ifx].frame <= f) {
+                s.x = active[ifx].p1.pos.x;
+                s.y = active[ifx].p1.pos.y;
+                float next = ifx + 1 < active.size() ? active[ifx + 1].p1.pos.y : s.y;
+                s.vy = s.y <= 0.f ? 0.f : (next - s.y) + sim::kGravity;
+                s.grounded = s.y <= 0.f;
+                ++ifx;
+            }
+
+            Sample smp;
+            smp.frame = f;
+            smp.x1 = s.x;
+            smp.y1 = s.y;
+            if (traced)
+                mon.observe(smp);
+
+            if (traced && c.abortOnDivergence && mon.allDead() && mon.observed() >= 10) {
+                stop = f;
+                break;
+            }
+
+            if (sim::step(s, level, f)) {
+                dead = true;
+                stop = f;
+                break;
+            }
+            if (s.x >= level.endX) {
+                completed = true;
+                stop = f;
+                break;
+            }
+            stop = f;
+        }
+
+        Outcome o;
+        o.traced = traced;
+        Alignment al;
+        if (traced) {
+            al = mon.best();
+            o.alignShift = al.shift;
+            o.alignAgree = al.agree;
+        }
+
+        bool aborted = traced && c.abortOnDivergence && mon.allDead() && mon.observed() >= 10;
+        if (!dead && !aborted)
+            completed = true;
+
+        o.reachedEnd = completed;
+        if (completed)
+            o.progress = static_cast<uint64_t>(stop);
+        else if (traced)
+            o.progress = al.valid ? static_cast<uint64_t>(al.lastGood) : 0;
+        else
+            o.progress = static_cast<uint64_t>(stop);
+        return o;
+    }
+};
+
+static std::vector<int> defaultPresses() {
+    std::vector<int> p;
+    for (int i = 0; i < 10; ++i)
+        p.push_back(40 + 60 * i);
+    return p;
+}
+
+static constexpr int kSteps = 700;
+
+static Decision solve(Harness& h, bool traced, bool hasFixes, size_t maxTrials = 90) {
+    h.traced = traced;
+    if (traced)
+        h.trace = traceFromFixes(h.fixes);
+
+    Planner<In>::Options opt;
+    opt.traced = traced;
+    opt.hasFixes = hasFixes;
+    opt.maxTrials = maxTrials;
+    Planner<In> planner(h.base, opt);
+
+    Candidate c;
+    int guard = 0;
+    while (planner.next(c)) {
+        planner.report(h.run(c));
+        if (++guard > 1000)
+            break;
+    }
+    return planner.decision();
+}
+
+static Harness makeHarness(int c, int d, bool withFixes) {
+    auto presses = defaultPresses();
+    Harness h;
+    h.level = sim::buildLevel(presses, kSteps);
+    auto m = recordOld(h.level, presses, kSteps, c, d, withFixes);
+    h.base = m.inputs;
+    h.fixes = m.fixes;
+    return h;
+}
+
+static void testSimulatorIsConsistent() {
+    auto presses = defaultPresses();
+    auto lv = sim::buildLevel(presses, kSteps);
+    auto frames = sim::physical(lv, presses, kSteps);
+    sim::State s;
+    size_t next = 0;
+    bool died = false;
+    for (int t = 0; t < kSteps; ++t) {
+        while (next < presses.size() && presses[next] == t) {
+            s.queued = true;
+            ++next;
+        }
+        if (sim::step(s, lv, t))
+            died = true;
+    }
+    CHECK(!died);
+    CHECK(s.x >= lv.endX);
+
+    for (int delta : {-1, 1}) {
+        std::vector<int> shifted = presses;
+        shifted[2] += delta;
+        sim::State q;
+        size_t n = 0;
+        bool dead = false;
+        for (int t = 0; t < kSteps && !dead; ++t) {
+            while (n < shifted.size() && shifted[n] == t) {
+                q.queued = true;
+                ++n;
+            }
+            dead = sim::step(q, lv, t);
+        }
+        CHECK(dead);
+    }
+}
+
+static void testTraceBasics() {
+    Trace t;
+    Sample a;
+    a.frame = 10;
+    a.x1 = 1;
+    t.add(a);
+    a.frame = 12;
+    t.add(a);
+    a.frame = 11;
+    a.x1 = 7;
+    t.add(a);
+    a.frame = 11;
+    a.x1 = 8;
+    t.add(a);
+
+    CHECK(t.size() == 3);
+    CHECK(t.firstFrame() == 10 && t.lastFrame() == 12);
+    Sample out;
+    CHECK(t.find(11, out) && out.x1 == 8);
+    CHECK(!t.find(13, out));
+    CHECK(!t.find(9, out));
+}
+
+static void testTolerance() {
+    CHECK(tolerance(240) == kBaseTolerance);
+    CHECK(tolerance(480) < tolerance(240));
+    CHECK(tolerance(60) > tolerance(240));
+    CHECK(tolerance(0) == kBaseTolerance);
+    CHECK(tolerance(1e9) >= 0.05);
+}
+
+static void testMonitorFindsShift() {
+    for (int c : {-5, -2, 0, 1, 3, 7}) {
+        std::vector<FF> fx;
+        for (int r = 100; r < 400; ++r)
+            fx.push_back(fix(r, 1.3f * static_cast<float>(r + c), 0.f));
+        auto trace = traceFromFixes(fx);
+
+        AlignmentMonitor mon;
+        mon.start(&trace, 240.0);
+        for (int f = 100; f < 300; ++f) {
+            Sample s;
+            s.frame = f;
+            s.x1 = 1.3f * static_cast<float>(f);
+            mon.observe(s);
+        }
+        auto best = mon.best();
+        CHECK(best.valid && best.shift == c && best.alive);
+        CHECK(mon.aliveCount() == 1);
+    }
+}
+
+static void testMonitorDeath() {
+    std::vector<FF> fx;
+    for (int r = 0; r < 300; ++r)
+        fx.push_back(fix(r, 1.3f * static_cast<float>(r), 0.f));
+    auto trace = traceFromFixes(fx);
+
+    AlignmentMonitor mon;
+    mon.start(&trace, 240.0);
+    for (int f = 0; f < 100; ++f) {
+        Sample s;
+        s.frame = f;
+        s.x1 = 1.3f * static_cast<float>(f);
+        mon.observe(s);
+    }
+    CHECK(!mon.allDead());
+
+    for (int f = 100; f < 110; ++f) {
+        Sample s;
+        s.frame = f;
+        s.x1 = 1.3f * static_cast<float>(f);
+        s.y1 = 40.f;
+        mon.observe(s);
+    }
+    CHECK(mon.allDead());
+    auto best = mon.best();
+    CHECK(best.valid && best.shift == 0 && !best.alive);
+    CHECK(best.lastGood == 99 && best.failFrame == 100);
+}
+
+static void testMonitorIgnoresSingleGlitch() {
+    std::vector<FF> fx;
+    for (int r = 0; r < 300; ++r)
+        fx.push_back(fix(r, 1.3f * static_cast<float>(r), 0.f));
+    auto trace = traceFromFixes(fx);
+
+    AlignmentMonitor mon;
+    mon.start(&trace, 240.0);
+    for (int f = 0; f < 200; ++f) {
+        Sample s;
+        s.frame = f;
+        s.x1 = 1.3f * static_cast<float>(f);
+        if (f == 50)
+            s.y1 = 9.f;
+        mon.observe(s);
+    }
+    auto best = mon.best();
+    CHECK(best.valid && best.alive && best.shift == 0);
+}
+
+static void testMonitorDualUsesP2() {
+    std::vector<FF> fx;
+    for (int r = 0; r < 100; ++r) {
+        auto f = fix(r, 1.3f * static_cast<float>(r), 0.f);
+        f.p2.pos = {1.3f * static_cast<float>(r), 10.f};
+        fx.push_back(f);
+    }
+    auto trace = traceFromFixes(fx);
+
+    AlignmentMonitor mon;
+    mon.start(&trace, 240.0);
+    for (int f = 0; f < 50; ++f) {
+        Sample s;
+        s.frame = f;
+        s.x1 = 1.3f * static_cast<float>(f);
+        s.x2 = s.x1;
+        s.y2 = 10.f;
+        s.dual = true;
+        mon.observe(s);
+    }
+    CHECK(mon.best().alive);
+
+    AlignmentMonitor bad;
+    bad.start(&trace, 240.0);
+    for (int f = 0; f < 50; ++f) {
+        Sample s;
+        s.frame = f;
+        s.x1 = 1.3f * static_cast<float>(f);
+        s.x2 = s.x1;
+        s.y2 = 14.f;
+        s.dual = true;
+        bad.observe(s);
+    }
+    CHECK(bad.allDead());
+
+    AlignmentMonitor single;
+    single.start(&trace, 240.0);
+    for (int f = 0; f < 50; ++f) {
+        Sample s;
+        s.frame = f;
+        s.x1 = 1.3f * static_cast<float>(f);
+        s.y2 = 99.f;
+        single.observe(s);
+    }
+    CHECK(single.best().alive);
+}
+
+static void testApplyCandidate() {
+    std::vector<In> base = {{10, 1, false, true}, {20, 1, false, false}, {30, 1, false, true}};
+    Candidate c;
+    c.inputShift = 2;
+    c.edits = {{1, -3}, {2, 4}};
+    auto out = applyCandidate(base, c);
+    CHECK(out[0].frame == 12 && out[1].frame == 19 && out[2].frame == 36);
+    CHECK(base[1].frame == 20);
+
+    Candidate neg;
+    neg.inputShift = -20;
+    out = applyCandidate(base, neg);
+    CHECK(out[0].frame == 1 && out[1].frame == 1 && out[2].frame == 10);
+    CHECK(sorted(out));
+
+    Candidate bad;
+    bad.edits = {{99, 5}};
+    out = applyCandidate(base, bad);
+    CHECK(out[0].frame == 10);
+
+    std::vector<FF> fx = {fix(5), fix(9)};
+    Candidate f;
+    f.fixShift = -7;
+    auto shifted = applyFixShift(fx, f);
+    CHECK(shifted[0].frame == 0 && shifted[1].frame == 2);
+}
+
+static void testGlobalOrder() {
+    auto order = globalOrder(0);
+    CHECK(order.size() == 16);
+    CHECK(order[0] == -1 && order[1] == 1);
+
+    order = globalOrder(3);
+    CHECK(order[0] == 3);
+    std::unordered_set<int> seen(order.begin(), order.end());
+    CHECK(seen.size() == 16 && !seen.count(0));
+}
+
+static void expectRepair(int c, int d, bool traced) {
+    auto h = makeHarness(c, d, traced);
+    auto decision = solve(h, traced, traced);
+
+    CHECK(decision.tested);
+    CHECK(decision.verified);
+    CHECK(decision.inputShift == c + d);
+    if (traced)
+        CHECK(decision.fixShift == c);
+    CHECK(decision.edits.empty());
+    CHECK(decision.changed == (c != 0 || d != 0));
+    if (traced)
+        CHECK(decision.pure);
+}
+
+static void testRepairsCounterLag() {
+    expectRepair(2, 0, true);
+    expectRepair(-2, 0, true);
+    expectRepair(1, 0, true);
+    expectRepair(5, 0, true);
+}
+
+static void testRepairsInputDelay() {
+    expectRepair(0, 2, true);
+    expectRepair(0, -2, true);
+}
+
+static void testRepairsMixed() {
+    expectRepair(-1, 2, true);
+    expectRepair(2, 2, true);
+    expectRepair(3, -1, true);
+}
+
+static void testVanillaRepair() {
+    for (int c : {2, -2, 1, 4}) {
+        auto h = makeHarness(c, 0, false);
+        auto decision = solve(h, false, false);
+        CHECK(decision.verified);
+        CHECK(decision.inputShift == c);
+        CHECK(decision.edits.empty());
+    }
+
+    auto h = makeHarness(0, 3, false);
+    auto decision = solve(h, false, false);
+    CHECK(decision.verified && decision.inputShift == 3);
+}
+
+static void testPerfectMacroUntouched() {
+    for (bool traced : {true, false}) {
+        auto h = makeHarness(0, 0, traced);
+        auto decision = solve(h, traced, traced);
+        CHECK(decision.verified && decision.baselineOk);
+        CHECK(!decision.changed);
+        CHECK(decision.trials == 1);
+        CHECK(h.runs == 1);
+    }
+}
+
+static void testBaselineOkNeedsFixShiftOnly() {
+    auto h = makeHarness(2, 0, true);
+    for (auto& in : h.base)
+        in.frame += 2;
+    auto decision = solve(h, true, true);
+    CHECK(decision.verified);
+    CHECK(decision.inputShift == 0 && decision.fixShift == 2);
+    CHECK(decision.changed);
+}
+
+static void testLocalRepairTraced() {
+    for (int shiftDelta : {1, -1}) {
+        auto h = makeHarness(0, 0, true);
+        size_t victim = 8;
+        h.base[victim].frame += shiftDelta;
+        auto decision = solve(h, true, true);
+        CHECK(decision.verified);
+        CHECK(decision.inputShift == 0);
+        CHECK(decision.edits.size() == 1);
+        if (decision.edits.size() == 1) {
+            CHECK(decision.edits[0].index == victim);
+            CHECK(decision.edits[0].delta == -shiftDelta);
+        }
+        CHECK(decision.pure);
+    }
+}
+
+static void testLocalRepairWithLag() {
+    auto h = makeHarness(2, 0, true);
+    size_t victim = 12;
+    h.base[victim].frame += 1;
+    auto decision = solve(h, true, true);
+    CHECK(decision.verified);
+    CHECK(decision.inputShift == 2 && decision.fixShift == 2);
+    CHECK(decision.edits.size() == 1 && decision.edits[0].index == victim && decision.edits[0].delta == -1);
+}
+
+static void testLocalRepairVanilla() {
+    auto h = makeHarness(0, 0, false);
+    size_t victim = 10;
+    h.base[victim].frame += 1;
+    auto decision = solve(h, false, false);
+    CHECK(decision.verified);
+    CHECK(decision.edits.size() == 1);
+    if (decision.edits.size() == 1) {
+        CHECK(decision.edits[0].index == victim && decision.edits[0].delta == -1);
+    }
+}
+
+static void testTwoSeparateCorruptions() {
+    auto h = makeHarness(0, 0, true);
+    h.base[4].frame += 1;
+    h.base[14].frame -= 1;
+    auto decision = solve(h, true, true);
+    CHECK(decision.verified);
+    CHECK(decision.edits.size() == 2);
+}
+
+static void testUnfixableDoesNotInventFix() {
+    auto h = makeHarness(2, 0, true);
+    float ghostX = h.level.spikes[5].x1 + 25.f;
+    h.level.spikes.push_back({ghostX, ghostX + 6.f, 5.f});
+    auto decision = solve(h, true, true);
+    CHECK(!decision.verified);
+    CHECK(decision.tested);
+    CHECK(decision.trials <= 90);
+    CHECK(decision.inputShift == 2);
+    CHECK(decision.edits.empty());
+}
+
+static void testUnfixableVanillaFinishes() {
+    auto h = makeHarness(0, 0, false);
+    float ghostX = h.level.spikes[5].x1 + 25.f;
+    h.level.spikes.push_back({ghostX, ghostX + 6.f, 5.f});
+    auto decision = solve(h, false, false, 40);
+    CHECK(!decision.verified);
+    CHECK(decision.trials <= 40);
+}
+
+static void testTrialBudget() {
+    auto h = makeHarness(0, 0, false);
+    float ghostX = h.level.spikes[5].x1 + 25.f;
+    h.level.spikes.push_back({ghostX, ghostX + 6.f, 5.f});
+    auto decision = solve(h, false, false, 12);
+    CHECK(decision.trials <= 13);
+    CHECK(h.runs <= 13);
+}
+
+static void testTracedIsFasterThanBlindSearch() {
+    auto traced = makeHarness(2, 0, true);
+    auto tracedDecision = solve(traced, true, true);
+    CHECK(tracedDecision.verified);
+    CHECK(tracedDecision.trials <= 8);
+}
+
+static void testEmptyAndTinyInputs() {
+    Planner<In>::Options opt;
+    Planner<In> empty({}, opt);
+    Candidate c;
+    CHECK(!empty.next(c));
+    CHECK(empty.done());
+    CHECK(!empty.decision().tested);
+
+    Planner<In> one({{10, 1, false, true}}, opt);
+    CHECK(one.next(c));
+    CHECK(!one.next(c));
+    Outcome o;
+    o.reachedEnd = true;
+    o.progress = 100;
+    one.report(o);
+    CHECK(one.done());
+    CHECK(one.decision().verified);
+}
+
+static void testPlannerIgnoresStrayReport() {
+    Planner<In>::Options opt;
+    Planner<In> p({{10, 1, false, true}, {20, 1, false, false}}, opt);
+    Outcome o;
+    o.reachedEnd = true;
+    p.report(o);
+    CHECK(p.trials() == 0 && !p.done());
+}
+
+static void testNoGradientStopsEarly() {
+    Planner<In>::Options opt;
+    opt.maxLocalRounds = 0;
+    std::vector<In> base = {{50, 1, false, true}, {60, 1, false, false}};
+    Planner<In> p(base, opt);
+    Candidate c;
+    int runs = 0;
+    while (p.next(c)) {
+        Outcome o;
+        o.progress = 100;
+        p.report(o);
+        ++runs;
+    }
+    CHECK(runs == 10);
+    CHECK(p.done());
+    CHECK(!p.decision().verified && !p.decision().improved);
+}
+
+static void testGradientKeepsSearching() {
+    Planner<In>::Options opt;
+    opt.maxLocalRounds = 0;
+    std::vector<In> base = {{50, 1, false, true}, {60, 1, false, false}};
+    Planner<In> p(base, opt);
+    Candidate c;
+    int runs = 0;
+    while (p.next(c)) {
+        Outcome o;
+        o.progress = runs == 5 ? 400 : 100;
+        p.report(o);
+        ++runs;
+    }
+    CHECK(runs == 17);
+    CHECK(p.decision().improved && !p.decision().verified);
+}
+
+
+static void testPlannerFuzz() {
+    std::mt19937 rng(777);
+    for (int iter = 0; iter < 2000; ++iter) {
+        std::vector<In> base;
+        int n = 1 + rng() % 40;
+        uint64_t frame = 5;
+        for (int i = 0; i < n; ++i) {
+            frame += 1 + rng() % 40;
+            base.emplace_back(frame, static_cast<uint8_t>(1 + rng() % 3), rng() % 2, i % 2 == 0);
+        }
+
+        Planner<In>::Options opt;
+        opt.traced = rng() % 2;
+        opt.hasFixes = rng() % 2;
+        opt.maxTrials = 5 + rng() % 60;
+        opt.maxLocalRounds = rng() % 8;
+        Planner<In> planner(base, opt);
+
+        Candidate c;
+        size_t runs = 0;
+        while (planner.next(c)) {
+            CHECK(c.inputShift >= -kMaxInputShift && c.inputShift <= kMaxInputShift);
+            for (auto const& e : c.edits)
+                CHECK(e.index < base.size());
+            auto applied = applyCandidate(base, c);
+            CHECK(applied.size() == base.size() && sorted(applied));
+            for (auto const& in : applied)
+                CHECK(in.frame < 100000);
+
+            Outcome o;
+            o.traced = opt.traced;
+            o.reachedEnd = rng() % 25 == 0;
+            o.progress = rng() % 2000;
+            o.alignShift = static_cast<int>(rng() % 25) - 12;
+            o.alignAgree = rng() % 60;
+            planner.report(o);
+
+            if (++runs > opt.maxTrials + 3)
+                break;
+        }
+
+        CHECK(runs <= opt.maxTrials + 3);
+        CHECK(planner.done());
+        auto d = planner.decision();
+        CHECK(d.trials == runs);
+        for (auto const& e : d.edits)
+            CHECK(e.index < base.size());
+    }
+}
+
 int main() {
     testVersions();
     testCleanMacroUntouched();
@@ -373,18 +1033,43 @@ int main() {
     testFrameFixes();
     testFramerate();
     testShift();
-    testDecide();
-    testPlanner();
     testGraceFrames();
     testWatchCompletion();
     testWatchConsumedNeedsGrace();
     testWatchDeathAfterLastInput();
     testWatchRewindTolerance();
     testWatchInactiveIgnores();
-    testPlannerGating();
     testShiftInputClamp();
     testFixStyle();
     testFuzz();
+    testPlannerFuzz();
+    testSimulatorIsConsistent();
+    testTraceBasics();
+    testTolerance();
+    testMonitorFindsShift();
+    testMonitorDeath();
+    testMonitorIgnoresSingleGlitch();
+    testMonitorDualUsesP2();
+    testApplyCandidate();
+    testGlobalOrder();
+    testRepairsCounterLag();
+    testRepairsInputDelay();
+    testRepairsMixed();
+    testVanillaRepair();
+    testPerfectMacroUntouched();
+    testBaselineOkNeedsFixShiftOnly();
+    testLocalRepairTraced();
+    testLocalRepairWithLag();
+    testLocalRepairVanilla();
+    testTwoSeparateCorruptions();
+    testUnfixableDoesNotInventFix();
+    testUnfixableVanillaFinishes();
+    testTrialBudget();
+    testTracedIsFasterThanBlindSearch();
+    testEmptyAndTinyInputs();
+    testPlannerIgnoresStrayReport();
+    testNoGradientStopsEarly();
+    testGradientKeepsSearching();
     if (failures == 0) std::printf("ALL ENGINE TESTS PASSED\n");
     else std::printf("%d FAILURES\n", failures);
     return failures == 0 ? 0 : 1;

@@ -14,6 +14,7 @@ namespace macro_repair_flow {
 namespace {
 
 constexpr char const* kTestSpeed = "6.0";
+constexpr uint64_t kMinObservedBeforeAbort = 10;
 
 enum class Phase { Waiting, Running };
 
@@ -35,16 +36,21 @@ struct Session {
     BotReplay original;
     BotReplay base;
     macro_repair::Report report;
-    macro_repair::TrialPlanner planner;
+    std::optional<macro_repair::Planner<ReplayInput>> planner;
+    macro_repair::Trace recorded;
+    macro_repair::AlignmentMonitor monitor;
+    macro_repair::Candidate current;
     macro_repair::TrialWatch watch;
     macro_repair::VersionInfo version;
     macro_repair::FixStyle style = macro_repair::FixStyle::None;
     Phase phase = Phase::Waiting;
+    bool traced = false;
     bool trialLive = false;
     bool pendingNext = false;
     bool finishing = false;
     bool settingsApplied = false;
     uint64_t lastInputFrame = 0;
+    std::vector<std::string> trialLog;
     SavedSettings saved;
 };
 
@@ -98,13 +104,17 @@ void applySettings(Session& session) {
     bot.lockDeltaUseVisualUpdates = false;
     bot.speedhackEnabled = true;
     bot.stopPlaying = false;
-    bot.frameFixes = session.style == macro_repair::FixStyle::Frame;
-    bot.inputFixes = session.style == macro_repair::FixStyle::Input;
     bot.frameOffset = 0;
     bot.mod->setSavedValue<std::string>("macro_speedhack", kTestSpeed);
     bot.updater.resetStepState();
 
     session.settingsApplied = true;
+}
+
+void applyFixMode(Session const& session, bool withFixes) {
+    auto& bot = Bot::get();
+    bot.frameFixes = withFixes && session.style == macro_repair::FixStyle::Frame;
+    bot.inputFixes = withFixes && session.style == macro_repair::FixStyle::Input;
 }
 
 void restoreSettings(Session& session) {
@@ -154,14 +164,31 @@ std::string testNote(Session const& session) {
     return note;
 }
 
-std::string shiftsTried(Session const& session) {
+std::string describeCandidate(macro_repair::Candidate const& c) {
+    return fmt::format("inputs {:+}, fixes {:+}, {} nudges, fixes {}",
+                       c.inputShift,
+                       c.fixShift,
+                       c.edits.size(),
+                       c.withFixes ? "on" : "off");
+}
+
+std::string describeChange(macro_repair::Decision const& d, bool traced) {
     std::string out;
 
-    for (auto const& trial : session.planner.trials()) {
-        if (!out.empty())
-            out += ", ";
+    if (d.inputShift != 0)
+        out += fmt::format("Every input was moved by <cy>{:+}</c> frames.", d.inputShift);
 
-        out += trial.shift == 0 ? std::string("0") : fmt::format("{:+}", trial.shift);
+    if (d.fixShift != 0 && (traced || d.inputShift != 0)) {
+        if (!out.empty())
+            out += " ";
+        out += fmt::format("Every frame fix was moved by <cy>{:+}</c> frames.", d.fixShift);
+    }
+
+    if (!d.edits.empty()) {
+        if (!out.empty())
+            out += " ";
+        out += fmt::format("<cy>{}</c> individual input(s) were nudged by a frame or two.",
+                           d.edits.size());
     }
 
     return out;
@@ -293,9 +320,19 @@ bool writeReplay(BotReplay& replay, std::filesystem::path const& path) {
     return true;
 }
 
-BotReplay buildFinal(Session const& session, int shift, bool stamp) {
+macro_repair::Candidate candidateFor(macro_repair::Decision const& decision) {
+    macro_repair::Candidate c;
+    c.inputShift = decision.inputShift;
+    c.fixShift = decision.fixShift;
+    c.edits = decision.edits;
+    return c;
+}
+
+BotReplay buildFinal(Session const& session, macro_repair::Decision const& decision, bool stamp) {
     BotReplay out = session.base;
-    macro_repair::shiftFrames(out.inputs, out.frameFixes, shift);
+    auto candidate = candidateFor(decision);
+    out.inputs = macro_repair::applyCandidate(session.base.inputs, candidate);
+    out.frameFixes = macro_repair::applyFixShift(session.base.frameFixes, candidate);
 
     if (!out.inputs.empty() && out.framerate > 0.f)
         out.duration = static_cast<float>(out.inputs.back().frame) / out.framerate;
@@ -306,8 +343,11 @@ BotReplay buildFinal(Session const& session, int shift, bool stamp) {
     return out;
 }
 
-void commit(std::shared_ptr<Session> session, int shift, bool stamp, std::string headline) {
-    auto repaired = buildFinal(*session, shift, stamp);
+void commit(std::shared_ptr<Session> session,
+            macro_repair::Decision decision,
+            bool stamp,
+            std::string headline) {
+    auto repaired = buildFinal(*session, decision, stamp);
 
     auto backup = makeBackup(session->path, session->version.text);
     if (!backup) {
@@ -348,8 +388,10 @@ void conclude(bool tested, std::string const& skipReason) {
     g_session.reset();
     restoreSettings(*session);
 
-    auto decision = tested ? session->planner.decide(session->base.framerate)
-                           : macro_repair::Decision{};
+    macro_repair::Decision decision;
+    if (tested && session->planner)
+        decision = session->planner->decision();
+
     bool hasCleanup = !session->report.clean();
 
     if (!tested) {
@@ -365,55 +407,59 @@ void conclude(bool tested, std::string const& skipReason) {
 
         std::string head = "<cg>Structural problems repaired.</c>\n\nTiming was not tested.\n\n" +
                            skipReason;
-        commit(session, 0, false, head);
+        commit(session, macro_repair::Decision{}, false, head);
         return;
     }
 
-    log::info("[Macro Repair] decision: shift {:+}, verified {}, improved {}, baseline frame {}, "
-              "chosen frame {}",
-              decision.shift,
+    log::info("[Macro Repair] decision: inputs {:+}, fixes {:+}, {} nudges, verified {}, pure {}, "
+              "improved {}, baseline frame {}, final frame {}, {} trials",
+              decision.inputShift,
+              decision.fixShift,
+              decision.edits.size(),
               decision.verified,
+              decision.pure,
               decision.improved,
-              decision.baselineFrame,
-              decision.chosenFrame);
+              decision.baselineProgress,
+              decision.finalProgress,
+              decision.trials);
 
     if (decision.verified) {
         std::string head;
-        if (decision.shift == 0) {
+        if (!decision.changed) {
             head = "<cg>No timing problems found.</c>\n\nThe macro played through in the test "
                    "run, so it is now marked as compatible with this version of xdBot.";
         } else {
-            head = fmt::format(
-                "<cg>Timing repaired.</c>\n\nEvery input and frame fix was shifted by <cy>{:+}</c> "
-                "frames. The macro now plays through in the test run.",
-                decision.shift);
+            head = "<cg>Timing repaired.</c>\n\n" + describeChange(decision, session->traced) +
+                   "\n\nThe macro now plays through in the test run.";
+            if (decision.pure) {
+                head += " Without any frame fixes, the replay also matches your original "
+                        "recording frame for frame.";
+            }
         }
         head += "\n\n" + testNote(*session);
-        commit(session, decision.shift, true, head);
+        commit(session, decision, true, head);
         return;
     }
 
     if (decision.improved) {
         auto text = fmt::format(
-            "A shift of <cy>{:+}</c> frames helps: the macro now survives until frame <cy>{}</c> "
-            "instead of frame <cy>{}</c>, but it still does not play through.\n\n{}\n\nApply "
-            "this shift and save?",
-            decision.shift,
-            decision.chosenFrame,
-            decision.baselineFrame,
+            "A partial fix was found. {}\n\nThe replay now follows the recording until frame "
+            "<cy>{}</c> instead of frame <cy>{}</c>, but the macro still does not play "
+            "through.\n\n{}\n\nApply this and save?",
+            describeChange(decision, session->traced),
+            decision.finalProgress,
+            decision.baselineProgress,
             testNote(*session));
-
-        int shift = decision.shift;
 
         geode::createQuickPopup(
             "Macro Repair",
             text,
             "Keep Original",
-            "Apply Shift",
-            [session, hasCleanup, shift](auto, bool apply) {
+            "Apply Fix",
+            [session, hasCleanup, decision](auto, bool apply) {
                 if (apply) {
                     commit(session,
-                           shift,
+                           decision,
                            false,
                            "<cy>Timing partly repaired.</c>\n\nThe macro still does not play "
                            "through, so it was not marked as compatible.");
@@ -424,9 +470,9 @@ void conclude(bool tested, std::string const& skipReason) {
 
                 if (hasCleanup) {
                     commit(session,
-                           0,
+                           macro_repair::Decision{},
                            false,
-                           "<cg>Structural problems repaired.</c>\n\nThe timing shift was not "
+                           "<cg>Structural problems repaired.</c>\n\nThe timing fix was not "
                            "applied.");
                     return;
                 }
@@ -436,18 +482,26 @@ void conclude(bool tested, std::string const& skipReason) {
         return;
     }
 
+    std::string where = session->traced
+                            ? fmt::format("The replay and the recording stop matching around frame "
+                                          "<cy>{}</c> in every variant that was tested.",
+                                          decision.baselineProgress)
+                            : fmt::format("The macro died around frame <cy>{}</c> in every "
+                                          "variant that was tested.",
+                                          decision.baselineProgress);
+
     std::string head = fmt::format(
-        "<cr>No timing fix found.</c>\n\nThe macro died around frame <cy>{}</c> in every variant "
-        "that was tested. Something else may differ from where it was recorded, such as the level "
-        "version, the accuracy mode or the seed.\n\nShifts tried: <cy>{}</c>.\n{}",
-        decision.baselineFrame,
-        shiftsTried(*session),
+        "<cr>No timing fix found.</c>\n\n{} Something other than input timing may differ from "
+        "where it was recorded, such as the level version, the accuracy mode, the seed, the TPS "
+        "or Click Between Steps.\n\nTrials run: <cy>{}</c>.\n{}",
+        where,
+        decision.trials,
         testNote(*session));
 
     g_declined.insert(pathKey(session->path));
 
     if (hasCleanup) {
-        commit(session, 0, false, head);
+        commit(session, macro_repair::Decision{}, false, head);
         return;
     }
 
@@ -465,17 +519,41 @@ void startTrial() {
     if (!PlayLayer::get())
         return cancelTest();
 
+    if (!session.planner)
+        return cancelTest();
+
+    macro_repair::Candidate candidate;
+    if (!session.planner->next(candidate)) {
+        session.finishing = true;
+        Loader::get()->queueInMainThread([] {
+            if (g_session && g_session->finishing)
+                conclude(true, "");
+        });
+        return;
+    }
+
     if (!session.settingsApplied)
         applySettings(session);
 
-    BotReplay candidate = session.base;
-    macro_repair::shiftFrames(candidate.inputs, candidate.frameFixes, session.planner.current());
-    candidate.canChangeFPS = false;
-    candidate.xdBotMacro = true;
-    session.lastInputFrame = candidate.inputs.back().frame;
-    session.watch.start(session.lastInputFrame, macro_repair::graceFrames(candidate.framerate));
+    applyFixMode(session, candidate.withFixes);
+    session.current = candidate;
 
-    bot.replay = std::move(candidate);
+    BotReplay replay = session.base;
+    replay.inputs = macro_repair::applyCandidate(session.base.inputs, candidate);
+    replay.frameFixes = macro_repair::applyFixShift(session.base.frameFixes, candidate);
+    replay.canChangeFPS = false;
+    replay.xdBotMacro = true;
+
+    if (replay.inputs.empty())
+        return cancelTest();
+
+    session.lastInputFrame = replay.inputs.back().frame;
+    session.watch.start(session.lastInputFrame, macro_repair::graceFrames(replay.framerate));
+
+    if (session.traced)
+        session.monitor.start(&session.recorded, replay.framerate);
+
+    bot.replay = std::move(replay);
     bot.currentAction = 0;
     bot.currentFrameFix = 0;
 
@@ -489,9 +567,9 @@ void startTrial() {
     session.trialLive = true;
     Bot::updateMacroTPS();
 
-    notify(fmt::format("Macro Repair: test {}, shift {:+}",
-                       session.planner.index() + 1,
-                       session.planner.current()),
+    notify(fmt::format("Macro Repair: test {} ({})",
+                       session.planner->trials() + 1,
+                       session.planner->stageName()),
            NotificationIcon::Loading);
 }
 
@@ -499,24 +577,48 @@ void endTrial(bool reachedEnd, int frame) {
     auto& session = *g_session;
     session.trialLive = false;
 
-    log::info("[Macro Repair] trial {}/{} (shift {:+}): {} at frame {}",
-              session.planner.index() + 1,
-              session.planner.total(),
-              session.planner.current(),
-              reachedEnd ? "reached the end" : "died",
-              frame);
+    macro_repair::Outcome outcome;
+    outcome.reachedEnd = reachedEnd;
+    outcome.traced = session.traced;
 
-    bool next = session.planner.record(reachedEnd, static_cast<uint64_t>(std::max(frame, 0)));
-    if (next) {
-        session.pendingNext = true;
+    uint64_t frames = static_cast<uint64_t>(std::max(frame, 0));
+    outcome.progress = frames;
+
+    if (session.traced) {
+        auto alignment = session.monitor.best();
+        outcome.alignShift = alignment.shift;
+        outcome.alignAgree = alignment.agree;
+
+        if (!reachedEnd) {
+            outcome.progress =
+                alignment.valid ? static_cast<uint64_t>(std::max<int64_t>(alignment.lastGood, 0))
+                                : 0;
+        }
+    }
+
+    log::info("[Macro Repair] trial {} ({}): {} -> {} at frame {}, progress {}, alignment {:+} "
+              "({} frames)",
+              session.planner->trials() + 1,
+              session.planner->stageName(),
+              describeCandidate(session.current),
+              reachedEnd ? "reached the end" : "stopped",
+              frame,
+              outcome.progress,
+              outcome.alignShift,
+              outcome.alignAgree);
+
+    session.planner->report(outcome);
+
+    if (session.planner->done()) {
+        session.finishing = true;
+        Loader::get()->queueInMainThread([] {
+            if (g_session && g_session->finishing)
+                conclude(true, "");
+        });
         return;
     }
 
-    session.finishing = true;
-    Loader::get()->queueInMainThread([] {
-        if (g_session && g_session->finishing)
-            conclude(true, "");
-    });
+    session.pendingNext = true;
 }
 
 void begin(std::filesystem::path const& path) {
@@ -531,7 +633,9 @@ void begin(std::filesystem::path const& path) {
         return;
     }
 
-    Session session;
+    g_session.emplace();
+    auto& session = *g_session;
+
     session.path = path;
     session.original = loaded.replay;
     session.base = loaded.replay;
@@ -544,35 +648,45 @@ void begin(std::filesystem::path const& path) {
     session.base.framerate = static_cast<float>(framerate);
 
     if (session.base.inputs.empty()) {
+        g_session.reset();
         alertBox("Macro Repair", "This macro has no valid inputs left after checking it.");
         return;
     }
 
     session.style = macro_repair::inferFixStyle(session.base.inputs, session.base.frameFixes);
+    session.traced = session.style == macro_repair::FixStyle::Frame &&
+                     session.base.frameFixes.size() >= macro_repair::kMinTraceSamples;
 
-    log::info("[Macro Repair] {} inputs, {} frame fixes ({}), recorded on xdBot {}, {} problems "
-              "found",
+    if (session.traced)
+        session.recorded = macro_repair::traceFromFixes(session.base.frameFixes);
+
+    macro_repair::Planner<ReplayInput>::Options options;
+    options.traced = session.traced;
+    options.hasFixes = session.style != macro_repair::FixStyle::None;
+    options.framerate = framerate;
+    session.planner.emplace(session.base.inputs, options);
+
+    log::info("[Macro Repair] {} inputs, {} frame fixes ({}, {}), recorded on xdBot {}, {} "
+              "problems found",
               session.base.inputs.size(),
               session.base.frameFixes.size(),
               styleName(session.style),
+              session.traced ? "trace guided" : "death guided",
               session.version.text,
               session.report.changes());
 
     auto reason = blocker(session.base);
-
-    g_session.emplace(std::move(session));
-
     if (reason)
         return conclude(false, *reason);
 
     auto* pl = PlayLayer::get();
     if (pl && pl->m_isPaused) {
         notify("The timing test starts when you resume the game", NotificationIcon::Info, 3.f);
-        g_session->phase = Phase::Waiting;
+        session.phase = Phase::Waiting;
         return;
     }
 
-    g_session->phase = Phase::Running;
+    session.phase = Phase::Running;
     startTrial();
 }
 
@@ -652,6 +766,26 @@ void onStep(PlayLayer* pl, int frame) {
 
     if (!session.trialLive || bot.restart)
         return;
+
+    if (session.traced && pl->m_player1) {
+        macro_repair::Sample sample;
+        sample.frame = frame;
+        sample.x1 = pl->m_player1->getPositionX();
+        sample.y1 = pl->m_player1->getPositionY();
+        sample.dual = pl->m_gameState.m_isDualMode && pl->m_player2;
+        if (pl->m_player2) {
+            sample.x2 = pl->m_player2->getPositionX();
+            sample.y2 = pl->m_player2->getPositionY();
+        }
+        session.monitor.observe(sample);
+
+        if (session.current.abortOnDivergence && session.monitor.allDead() &&
+            session.monitor.observed() >= kMinObservedBeforeAbort) {
+            session.watch = macro_repair::TrialWatch();
+            endTrial(false, frame);
+            return;
+        }
+    }
 
     bool completed = pl->m_levelEndAnimationStarted || pl->m_hasCompletedLevel;
     bool consumed = bot.currentAction >= bot.replay.inputs.size();

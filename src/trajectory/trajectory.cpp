@@ -1751,6 +1751,17 @@ void ShowTrajectory::updateTrajectory(PlayLayer* pl) {
         clearTrajectory();
         return;
     }
+
+    if (t.m_closing || !pl->m_objectLayer || !pl->m_levelSettings || !pl->m_effectManager)
+        return;
+
+    bool secondPlayerDead = pl->m_player2 && pl->m_gameState.m_isDualMode && pl->m_player2->m_isDead;
+    if (pl->m_levelEndAnimationStarted || pl->m_hasCompletedLevel || pl->m_player1->m_isDead ||
+        secondPlayerDead) {
+        clearTrajectory();
+        return;
+    }
+
     initForLayer(pl);
     auto* node = trajectoryNode(false);
     if (!node)
@@ -1850,13 +1861,16 @@ bool ShowTrajectory::fakePlayerDead(PlayerObject* player) {
 }
 
 PlayerObject* ShowTrajectory::ensureFakePlayer(PlayLayer* pl, bool player1) {
-    if (!pl)
+    auto& t = trajectory();
+    if (!pl || t.m_closing)
         return nullptr;
 
-    auto& t = trajectory();
     initForLayer(pl);
 
     auto& fake = player1 ? t.m_fakePlayer1 : t.m_fakePlayer2;
+    if (fake && fake->m_gameLayer != pl)
+        fake = nullptr;
+
     if (!fake) {
         auto* player = PlayerObject::create(1, 1, pl, pl, true);
         if (!player)
@@ -1951,7 +1965,7 @@ void ShowTrajectory::snapshotObject(GameObject* object) {
     auto* effect = typeinfo_cast<EffectGameObject*>(object);
     auto* ring = typeinfo_cast<RingObject*>(object);
     t.m_objSnapshot.push_back({
-        object,
+        geode::Ref<GameObject>(object),
         ring,
         effect,
         effect ? effect->m_isActivated : false,
@@ -2076,10 +2090,34 @@ cocos2d::CCDrawNode* ShowTrajectory::trajectoryNode(bool create) {
     return t.m_node;
 }
 
+namespace {
+
+// The retained nodes are deliberately not released: they keep raw pointers to the layer that
+// created them, and a stale reference elsewhere would turn a small leak into a crash.
+void discardState(ShowTrajectory& t) {
+    t.m_deadP1 = false;
+    t.m_deadP2 = false;
+    t.m_deathRotation = 0.f;
+    t.m_activatedObjectsP1.clear();
+    t.m_activatedObjectsP2.clear();
+    t.m_objSnapshot.clear();
+    t.m_snapshotObjects.clear();
+    t.m_node = nullptr;
+    t.m_fakePlayer1 = nullptr;
+    t.m_fakePlayer2 = nullptr;
+}
+
+}
+
 void ShowTrajectory::initForLayer(PlayLayer* pl) {
     auto& t = trajectory();
-    if (!pl)
+    if (!pl || t.m_closing)
         return;
+
+    if (t.m_owner != pl)
+        discardState(t);
+
+    t.m_owner = pl;
 
     if (!t.m_node) {
         t.m_node = TrajectoryNode::create();
@@ -2101,16 +2139,14 @@ void ShowTrajectory::uninit() {
     auto& t = trajectory();
     t.cancelTrajectory = false;
     t.creatingTrajectory = false;
-    t.m_deadP1 = false;
-    t.m_deadP2 = false;
-    t.m_deathRotation = 0.f;
-    t.m_activatedObjectsP1.clear();
-    t.m_activatedObjectsP2.clear();
-    t.m_objSnapshot.clear();
-    t.m_snapshotObjects.clear();
-    t.m_node = nullptr;
-    t.m_fakePlayer1 = nullptr;
-    t.m_fakePlayer2 = nullptr;
+    t.m_closing = false;
+    t.m_owner = nullptr;
+    discardState(t);
+}
+
+void ShowTrajectory::shutdown() {
+    uninit();
+    trajectory().m_closing = true;
 }
 
 class $modify(TrajectoryPlayLayer, PlayLayer) {
@@ -2154,7 +2190,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
     }
 
     void onQuit() {
-        ShowTrajectory::uninit();
+        ShowTrajectory::shutdown();
         PlayLayer::onQuit();
     }
 
@@ -2166,7 +2202,7 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
 class $modify(TrajectoryPauseLayer, PauseLayer) {
     void goEdit() {
-        ShowTrajectory::uninit();
+        ShowTrajectory::shutdown();
         PauseLayer::goEdit();
     }
 };
