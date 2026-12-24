@@ -1,3 +1,12 @@
+# v2.6.2
+* Added support for Geometry Dash 2.2091. This version needs Geode 6.1.0 and no longer supports GD 2.2081 or Geode 5.
+* Eclipse Menu 1.10 or newer is now the supported version for the TPS bypass integration, and the build no longer pins an old Eclipse API.
+* Practice fixes and checkpoints now use the 2.2091 player fields, including the two new ones for slope offset and top or bottom collision.
+* Show Trajectory and the TPS bypass were updated for 2.2091. The TPS bypass is disabled on iOS without JIT until patch offsets for 2.2091 are added.
+* Updated the interface for the new Geode text inputs, file picker and path handling.
+* Macro Repair now compares your replay against the recorded frame fixes, so it can find separate input and frame fix shifts and repair single inputs that are a frame or two off.
+* Hardened Show Trajectory against crashes when a level is closing or the player is dead.
+
 # v2.6.1
 * Added Macro Repair. Loading a macro recorded on an older version of xdBot now offers to check and test it for errors and repair them. It cleans up the macro file (out of order, duplicate and stray inputs, broken frame fixes), then replays the macro in the level at high speed to find the frame shift that fixes desync, which can happen on macros recorded before 2.6.0 because 2 delay frames were removed. The original is always kept next to the macro as a .bak file.
 * Added the Offer Macro Repair setting to turn the prompt off.

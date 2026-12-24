@@ -78,7 +78,6 @@ struct SupplementalPlayerState {
     GameObject* m_currentPotentialSlope = nullptr;
     GameObject* m_currentSlope = nullptr;
     double m_slopeCenterOffset = 0.0;
-    double unk_584 = 0.0;
     int m_collidingWithSlopeId = 0;
     bool m_slopeIsDownhill = false;
     cocos2d::CCArray* m_particleSystems = nullptr;
@@ -106,7 +105,7 @@ struct SupplementalPlayerState {
     float m_flashDuration = 0.0f;
     float m_flashDelay = 0.0f;
     double m_lastSpiderFlipTime = 0.0;
-    bool m_cameraMoveYActive = false;
+    bool m_unkBool5 = false;
     bool m_maybeIsVehicleGlowing = false;
     double m_accelerationOrSpeed = 0.0;
     double m_snapDistance = 0.0;
@@ -328,7 +327,6 @@ struct SupplementalPlayerState {
         m_currentPotentialSlope         = p->m_currentPotentialSlope;
         m_currentSlope                  = p->m_currentSlope;
         m_slopeCenterOffset             = p->m_slopeCenterOffset;
-        unk_584                         = p->unk_584;
         m_collidingWithSlopeId          = p->m_collidingWithSlopeId;
         m_slopeIsDownhill       = p->m_slopeIsDownhill;
         m_particleSystems               = p->m_particleSystems;
@@ -356,7 +354,7 @@ struct SupplementalPlayerState {
         m_flashDuration                 = p->m_flashDuration;
         m_flashDelay                    = p->m_flashDelay;
         m_lastSpiderFlipTime            = p->m_lastSpiderFlipTime;
-        m_cameraMoveYActive                      = p->m_cameraMoveYActive;
+        m_unkBool5                      = p->m_unkBool5;
         m_maybeIsVehicleGlowing         = p->m_maybeIsVehicleGlowing;
         m_accelerationOrSpeed           = p->m_accelerationOrSpeed;
         m_snapDistance                  = p->m_snapDistance;
@@ -578,7 +576,6 @@ struct SupplementalPlayerState {
         p->m_currentPotentialSlope          = m_currentPotentialSlope;
         p->m_currentSlope                   = m_currentSlope;
         p->m_slopeCenterOffset              = m_slopeCenterOffset;
-        p->unk_584                          = unk_584;
         p->m_collidingWithSlopeId           = m_collidingWithSlopeId;
         p->m_slopeIsDownhill        = m_slopeIsDownhill;
         p->m_particleSystems                = m_particleSystems;
@@ -606,7 +603,7 @@ struct SupplementalPlayerState {
         p->m_flashDuration                  = m_flashDuration;
         p->m_flashDelay                     = m_flashDelay;
         p->m_lastSpiderFlipTime             = m_lastSpiderFlipTime;
-        p->m_cameraMoveYActive                       = m_cameraMoveYActive;
+        p->m_unkBool5                       = m_unkBool5;
         p->m_maybeIsVehicleGlowing          = m_maybeIsVehicleGlowing;
         p->m_accelerationOrSpeed            = m_accelerationOrSpeed;
         p->m_snapDistance                   = m_snapDistance;
