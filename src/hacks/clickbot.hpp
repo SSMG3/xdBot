@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Geode/Geode.hpp>
+#include "../utils/fs_compat.hpp"
 
 #include <filesystem>
 #include <string>
@@ -35,7 +36,7 @@ struct matjson::Serialize<ClickSetting> {
         matjson::Value obj;
 
         obj["disabled"] = sett.disabled;
-        obj["path"] = geode::utils::string::pathToString(sett.path);
+        obj["path"] = xdfs::pathToString(sett.path);
         obj["volume"] = sett.volume;
         obj["pitch"] = sett.pitch;
 

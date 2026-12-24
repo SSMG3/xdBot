@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 #include "../../core/bot.hpp"
 #include <Geode/ui/MDTextArea.hpp>
 

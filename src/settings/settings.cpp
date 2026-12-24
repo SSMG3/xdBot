@@ -1,4 +1,7 @@
 #include "settings.hpp"
+#include "../utils/eclipse_compat.hpp"
+#include <cmath>
+#include <string>
 
 #include "../core/bot.hpp"
 void Settings::applyDefaults() {
@@ -124,8 +127,8 @@ void Settings::loadRuntimeState(Bot& bot) {
         if (!Loader::get()->getLoadedMod("eclipse.eclipse-menu"))
             return;
 
-        eclipse::config::setInternal("global.tpsbypass.toggle", bot.tpsEnabled);
-        eclipse::config::setInternal("global.tpsbypass", static_cast<double>(bot.tps));
+        xdeclipse::setInternal("global.tpsbypass.toggle", bot.tpsEnabled);
+        xdeclipse::setInternal("global.tpsbypass", static_cast<double>(bot.tps));
     });
 
     bot.autoclicker = mod->getSavedValue<bool>("autoclicker_enabled");

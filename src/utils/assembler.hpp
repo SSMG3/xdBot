@@ -1,4 +1,7 @@
 #pragma once
+
+#include <algorithm>
+#include <utility>
 #include <array>
 #include <cstdint>
 #include <vector>

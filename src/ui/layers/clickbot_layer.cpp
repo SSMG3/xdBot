@@ -1,4 +1,8 @@
 #include "clickbot_layer.hpp"
+#include <cmath>
+#include <optional>
+#include <string>
+#include "../../utils/fs_compat.hpp"
 
 void ClickbotLayer::updateLabels() {
     auto &bot = Bot::get();
@@ -11,7 +15,7 @@ void ClickbotLayer::updateLabels() {
             matjson::Serialize<ClickSetting>::from_json(data);
 
         std::string filename =
-            geode::utils::string::pathToString(settings.path.filename());
+            xdfs::pathToString(settings.path.filename());
 
         if (!std::filesystem::exists(settings.path))
             filename = "N/A";
@@ -362,7 +366,7 @@ bool ClickSettingsLayer::init(std::string button, geode::Popup *layer) {
     matjson::Value data = Mod::get()->getSavedValue<matjson::Value>(button);
     settings = matjson::Serialize<ClickSetting>::from_json(data);
     std::string filename =
-        geode::utils::string::pathToString(settings.path.filename());
+        xdfs::pathToString(settings.path.filename());
 
     if (!std::filesystem::exists(settings.path))
         filename = "N/A";
@@ -395,14 +399,14 @@ bool ClickSettingsLayer::init(std::string button, geode::Popup *layer) {
             fileOptions.defaultPath = Mod::get()->getResourcesDir();
             m_importTask.spawn(
                 file::pick(file::PickMode::OpenFile, fileOptions),
-                [this](Result<std::optional<std::filesystem::path>> result) {
+                [this](Result<std::optional<asp::fs::Path>> result) {
                     if (result.isOk()) {
                         auto pathOpt = result.unwrap();
                         if (pathOpt) {
-                            std::filesystem::path path = pathOpt.value();
+                            std::filesystem::path path = xdfs::toStd(pathOpt.value());
 
                             this->filenameLabel->setString(
-                                geode::utils::string::pathToString(
+                                xdfs::pathToString(
                                     path.filename())
                                     .c_str());
                             this->settings.path = path;
@@ -504,11 +508,11 @@ bool ClickSettingsLayer::init(std::string button, geode::Popup *layer) {
 
             settings.disabled = false;
 
-            std::filesystem::path path = Mod::get()->getResourcesDir() /
-                                         fmt::format("default_{}.mp3", button);
+            std::filesystem::path path = xdfs::toStd(Mod::get()->getResourcesDir() /
+                                         fmt::format("default_{}.mp3", button));
 
             filenameLabel->setString(
-                geode::utils::string::pathToString(path.filename()).c_str());
+                xdfs::pathToString(path.filename()).c_str());
 
             settings.path = path;
             saveSettings();

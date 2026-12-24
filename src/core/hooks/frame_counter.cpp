@@ -1,4 +1,5 @@
 #include "../bot.hpp"
+#include <algorithm>
 
 #include <Geode/modify/GJBaseGameLayer.hpp>
 

@@ -1,6 +1,9 @@
 #pragma once
 
+#include <string>
+
 #include "../../core/bot.hpp"
+#include "../../utils/fs_compat.hpp"
 #include "../../core/macro_conversion.hpp"
 #include "../../utils/utils.hpp"
 
@@ -86,9 +89,9 @@ class SaveMacroLayer : public geode::Popup {
 
 #ifdef GEODE_IS_IOS
                 std::filesystem::path path =
-                    Mod::get()->getSaveDir() / "macros" / macroName;
+                    xdfs::toStd(Mod::get()->getSaveDir() / "macros" / macroName);
 #else
-                std::filesystem::path path = Mod::get()->getSettingValue<std::filesystem::path>("macros_folder") / macroName;
+                std::filesystem::path path = xdfs::toStd(Mod::get()->getSettingValue<asp::fs::Path>("macros_folder")) / macroName;
 #endif
                 std::string author = authorInput->getString();
                 std::string desc = descInput->getString();

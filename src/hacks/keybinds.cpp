@@ -1,4 +1,7 @@
 #include "../trajectory/trajectory.hpp"
+#include <string>
+#include <string_view>
+#include <unordered_map>
 #include "../core/bot.hpp"
 #include "../ui/layers/record_layer.hpp"
 

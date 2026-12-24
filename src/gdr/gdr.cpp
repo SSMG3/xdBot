@@ -1,4 +1,12 @@
 #include "gdr.hpp"
+#include <algorithm>
+#include <cmath>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+#include "../utils/fs_compat.hpp"
 
 #include <Geode/Geode.hpp>
 
@@ -544,7 +552,7 @@ BotReplay importXD(std::filesystem::path path) {
     replay.description = "N/A";
     replay.gameVersion = static_cast<int>(std::round(static_cast<double>(GEODE_GD_VERSION) * 1000.0));
 
-    auto readResult = geode::utils::file::readString(path);
+    auto readResult = geode::utils::file::readString(xdfs::toAsp(path));
     if (readResult.isErr()) {
         replay.description = "fail";
         return replay;

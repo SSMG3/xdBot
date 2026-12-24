@@ -1,4 +1,7 @@
 #include "../bot.hpp"
+#include "../../utils/eclipse_compat.hpp"
+#include <algorithm>
+#include <string>
 
 #include "../../practice_fixes/practice_fixes.hpp"
 #include "../../repair/macro_repair_flow.hpp"
@@ -76,8 +79,8 @@ class $modify(PlayLayer) {
 
         auto& bot = Bot::get();
         if (bot.tpsEnabled && Loader::get()->getLoadedMod("eclipse.eclipse-menu")) {
-            eclipse::config::setInternal("global.tpsbypass.toggle", true);
-            eclipse::config::setInternal("global.tpsbypass", static_cast<double>(bot.tps));
+            xdeclipse::setInternal("global.tpsbypass.toggle", true);
+            xdeclipse::setInternal("global.tpsbypass", static_cast<double>(bot.tps));
         }
 
         if (m_fields->delayedLevelRestart != -1 &&
@@ -112,12 +115,12 @@ class $modify(PlayLayer) {
         bot.ignoreRecordAction = false;
     }
 
-    bool init(GJGameLevel* level, bool b1, bool b2) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
         auto& bot = Bot::get();
         bot.firstAttempt = true;
         bot.attemptStartFrame = 0;
         bot.updater.frameCount = 0;
-        if (!PlayLayer::init(level, b1, b2))
+        if (!PlayLayer::init(level, dontCreateObjects))
             return false;
         bot.currentSession = asp::time::SystemTime::now().timeSinceEpoch().millis();
         bot.lastAutoSaveFrame = 0;
@@ -344,10 +347,6 @@ class $modify(BGLHook, GJBaseGameLayer) {
 
         if (bot.inputFixes)
             Bot::recordFrameFix(frame, m_player1, m_player2);
-
-#ifdef GEODE_IS_MOBILE
-        m_allowedButtons.clear();
-#endif
 
         GJBaseGameLayer::handleButton(hold, button, player2);
 

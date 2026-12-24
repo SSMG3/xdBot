@@ -1,4 +1,8 @@
 #include "bot.hpp"
+#include <algorithm>
+#include <string>
+#include <system_error>
+#include "../utils/fs_compat.hpp"
 #include "bot_incompat.hpp"
 #include "macro_conversion.hpp"
 #include "../practice_fixes/practice_fixes.hpp"
@@ -172,9 +176,9 @@ void Bot::autoSave(GJGameLevel* level, int number) {
 
     std::string levelName = level->m_levelName;
 #ifdef GEODE_IS_IOS
-    std::filesystem::path autoSavesPath = Mod::get()->getSaveDir() / "autosaves";
+    std::filesystem::path autoSavesPath = xdfs::toStd(Mod::get()->getSaveDir() / "autosaves");
 #else
-    std::filesystem::path autoSavesPath = Mod::get()->getSettingValue<std::filesystem::path>("autosaves_folder");
+    std::filesystem::path autoSavesPath = xdfs::toStd(Mod::get()->getSettingValue<asp::fs::Path>("autosaves_folder"));
 #endif
     if (!std::filesystem::exists(autoSavesPath))
         return;
@@ -190,7 +194,7 @@ void Bot::autoSave(GJGameLevel* level, int number) {
         path,
         SaveFormat::GDR2);
     if (result != 0)
-        log::debug("Failed to autosave macro. ID: {}. Path: {}", result, path);
+        log::debug("Failed to autosave macro. ID: {}. Path: {}", result, xdfs::pathToString(path));
 }
 
 void Bot::tryAutosave(GJGameLevel* level, CheckpointObject* cp) {
@@ -200,9 +204,9 @@ void Bot::tryAutosave(GJGameLevel* level, CheckpointObject* cp) {
         return;
 
 #ifdef GEODE_IS_IOS
-    std::filesystem::path autoSavesPath = bot.mod->getSaveDir() / "autosaves";
+    std::filesystem::path autoSavesPath = xdfs::toStd(bot.mod->getSaveDir() / "autosaves");
 #else
-    std::filesystem::path autoSavesPath = bot.mod->getSettingValue<std::filesystem::path>("autosaves_folder");
+    std::filesystem::path autoSavesPath = xdfs::toStd(bot.mod->getSettingValue<asp::fs::Path>("autosaves_folder"));
 #endif
     if (!std::filesystem::exists(autoSavesPath)) {
         log::debug("Failed to access auto saves path.");

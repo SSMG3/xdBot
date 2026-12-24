@@ -30,13 +30,15 @@ This repository is a fork of [ZiLko/xdBot](https://github.com/ZiLko/xdBot).
 
 | | |
 |---|---|
-| Geometry Dash | 2.2081 |
-| Geode | 5.11.2 |
+| Geometry Dash | 2.2091 |
+| Geode | 6.1.0 |
 | Platforms | Windows, macOS, Android, iOS (the renderer is not available on iOS) |
+
+On iOS without JIT (patchless), the TPS bypass is disabled for GD 2.2091 until its patch offsets are added to `src/hacks/tps_bypass.cpp`. Every other platform finds its patch location by signature scan at startup and turns the TPS bypass off with a log message if the scan fails.
 
 Optional mods:
 
-- [Eclipse Menu](https://geode-sdk.org/mods/eclipse.eclipse-menu) 1.9.4, the last release for GD 2.2081: when installed, xdBot's TPS bypass works together with Eclipse's TPS bypass.
+- [Eclipse Menu](https://geode-sdk.org/mods/eclipse.eclipse-menu) 1.10 or newer: when installed, xdBot's TPS bypass works together with Eclipse's TPS bypass.
 - [FFmpeg API](https://geode-sdk.org/mods/eclipse.ffmpeg-api): required for rendering on macOS and Android, and usable on Windows too. On Windows you can alternatively point the `ffmpeg.exe Path` setting at an FFmpeg build.
 
 ## Installation
@@ -108,7 +110,7 @@ The GitHub Actions workflows in `.github/workflows` build for Windows, macOS, An
 
 Geode only accepts `>=version` or `*` for dependency versions. An upper bound such as `<=1.9.4` makes the loader reject the whole mod with an "Invalid Geode File" error, so keep dependencies as minimum versions.
 
-A minimum version also makes the Geode CLI download the newest matching release at build time. Eclipse Menu 1.10 and newer target Geode v6 and GD 2.2091 and package their headers differently, so the Eclipse API headers are pinned separately: `CMakeLists.txt` downloads Eclipse Menu `ECLIPSE_API_VERSION` (1.9.4, the last release for GD 2.2081 and Geode v5) from the Geode index and adds it to the include path. Only change that version when moving to a newer Geode and GD target.
+A minimum version also makes the Geode CLI download the newest matching release at build time and expose its API headers to the build. The Eclipse API include in `src/utils/eclipse_compat.hpp` accepts both the stripped (`<eclipse.eclipse-menu/config.hpp>`) and the older `include/` header layouts, and the TPS integration is compiled out when neither is available.
 
 ## Project layout
 

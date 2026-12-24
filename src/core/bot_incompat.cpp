@@ -1,4 +1,7 @@
 #include "bot_incompat.hpp"
+#include <string>
+#include <vector>
+#include "../utils/fs_compat.hpp"
 
 #include "bot.hpp"
 #include "../ui/game/game_ui.hpp"
@@ -122,7 +125,7 @@ void appendGDHIncompat(std::vector<std::string>& settingsToDisable) {
         return;
 
     auto configPath = mod->getSaveDir() / "config.json";
-    if (!std::filesystem::exists(configPath))
+    if (!std::filesystem::exists(xdfs::toStd(configPath)))
         return;
 
     auto jsonResult = geode::utils::file::readJson(configPath);

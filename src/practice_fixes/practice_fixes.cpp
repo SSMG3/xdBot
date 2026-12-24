@@ -1,4 +1,10 @@
 #include "practice_fixes.hpp"
+#include <algorithm>
+#include <array>
+#include <deque>
+#include <optional>
+#include <unordered_map>
+#include <vector>
 #include "checkpoint.hpp"
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -96,7 +102,7 @@ struct PracticeCheckpointData {
     size_t currentFrameFix = 0;
     std::vector<input> inputs;
     std::vector<gdr_legacy::FrameFix> frameFixes;
-    gd::unordered_map<int, int> persistentItemMap;
+    std::unordered_map<int, int> persistentItemMap;
     std::array<float, 2000> varianceValues = {};
     std::vector<GameObject*> calcNonEffectObjects;
     int calcNonEffectObjectsSize = 0;

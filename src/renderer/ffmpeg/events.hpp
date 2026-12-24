@@ -1,5 +1,9 @@
 #pragma once
 
+#include <span>
+#include <string>
+#include <vector>
+
 #include "render_settings.hpp"
 
 #include <Geode/loader/Event.hpp>

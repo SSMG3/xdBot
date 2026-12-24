@@ -1,5 +1,7 @@
 #pragma once
 
+#include <span>
+
 #include "render_settings.hpp"
 #include "export.hpp"
 

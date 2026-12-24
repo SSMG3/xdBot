@@ -1,4 +1,6 @@
 #include "../core/bot.hpp"
+#include <string>
+#include "../utils/fs_compat.hpp"
 #include "clickbot.hpp"
 
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -12,7 +14,7 @@ $execute {
     }
 
     if (!bot.mod->setSavedValue("clickbot_defaults4", true)) {
-        std::filesystem::path dir = bot.mod->getResourcesDir();
+        std::filesystem::path dir = xdfs::toStd(bot.mod->getResourcesDir());
         ClickSetting setts;
 
         for (const auto& str : buttonNames) {
@@ -145,7 +147,7 @@ void Clickbot::updateSounds() {
         if (!std::filesystem::exists(settings.path)) continue;
 
         FMOD::Sound* sound = getSound(name);
-        result = c.system->createSound(geode::utils::string::pathToString(settings.path).c_str(), FMOD_DEFAULT, nullptr, &sound);
+        result = c.system->createSound(xdfs::pathToString(settings.path).c_str(), FMOD_DEFAULT, nullptr, &sound);
         if (result != FMOD_OK) {
             log::debug("Click sound errored. ID: 1");
             continue;

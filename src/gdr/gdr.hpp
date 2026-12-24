@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 #include <Geode/loader/Mod.hpp>
 #include <gdr/gdr.hpp>
 #include <gdr_convert.hpp>

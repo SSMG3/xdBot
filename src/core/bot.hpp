@@ -1,5 +1,10 @@
 #pragma once
 
+#include <asp/time.hpp>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
 #include "updater.hpp"
 
 #include "../gdr/gdr.hpp"
@@ -8,7 +13,7 @@
 #include "../settings/settings.hpp"
 #include "../utils/seed_generator.hpp"
 #include <Geode/Geode.hpp>
-#include <eclipse.eclipse-menu/include/config.hpp>
+#include "../utils/eclipse_compat.hpp"
 
 enum state { none, recording, playing };
 
@@ -158,9 +163,9 @@ class Bot {
             cb(enabled);
 
         if (Loader::get()->getLoadedMod("eclipse.eclipse-menu")) {
-            eclipse::config::setInternal("global.tpsbypass.toggle", enabled);
+            xdeclipse::setInternal("global.tpsbypass.toggle", enabled);
             if (enabled)
-                eclipse::config::setInternal("global.tpsbypass", static_cast<double>(tps));
+                xdeclipse::setInternal("global.tpsbypass", static_cast<double>(tps));
         }
     }
 

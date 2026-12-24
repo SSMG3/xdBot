@@ -1,4 +1,9 @@
 #include "macro_conversion.hpp"
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+#include "../utils/fs_compat.hpp"
 
 using namespace geode::prelude;
 
@@ -21,11 +26,11 @@ std::filesystem::path nextAvailablePath(std::filesystem::path path) {
     if (!std::filesystem::exists(path))
         return path;
 
-    auto stem = geode::utils::string::pathToString(path.stem());
-    auto extension = geode::utils::string::pathToString(path.extension());
+    auto stem = xdfs::pathToString(path.stem());
+    auto extension = xdfs::pathToString(path.extension());
 
     if (extension == ".json" && path.stem().extension() == ".gdr") {
-        stem = geode::utils::string::pathToString(path.stem().stem());
+        stem = xdfs::pathToString(path.stem().stem());
         extension = ".gdr.json";
     }
 
@@ -51,9 +56,9 @@ LoadResult load(std::filesystem::path const& path) {
         return result;
     }
 
-    auto readResult = geode::utils::file::readBinary(path);
+    auto readResult = geode::utils::file::readBinary(xdfs::toAsp(path));
     if (readResult.isErr()) {
-        log::error("Failed to read macro file {}: {}", path, readResult.unwrapErr());
+        log::error("Failed to read macro file {}: {}", xdfs::pathToString(path), readResult.unwrapErr());
         return result;
     }
 
@@ -88,7 +93,7 @@ int save(BotReplay& replay,
         return 31;
 
     auto finalPath = nextAvailablePath(path.string() + extensionForFormat(format));
-    log::debug("Saving macro to path: {}", finalPath);
+    log::debug("Saving macro to path: {}", xdfs::pathToString(finalPath));
 
     replay.author = author;
     replay.description = description;
@@ -104,7 +109,7 @@ int save(BotReplay& replay,
     if (data.empty())
         return 23;
 
-    auto writeResult = geode::utils::file::writeBinary(finalPath, data);
+    auto writeResult = geode::utils::file::writeBinary(xdfs::toAsp(finalPath), data);
     if (writeResult.isErr()) {
         log::error("Failed to write file: {}", writeResult.unwrapErr());
         return 20;
@@ -140,7 +145,7 @@ Result<ImportResult> importFile(std::filesystem::path const& sourcePath,
     if (exportResult.isErr())
         return Err(exportResult.unwrapErr());
 
-    auto writeResult = geode::utils::file::writeBinary(targetPath, exportResult.unwrap());
+    auto writeResult = geode::utils::file::writeBinary(xdfs::toAsp(targetPath), exportResult.unwrap());
     if (writeResult.isErr())
         return Err(fmt::format("Failed to write macro file: {}", writeResult.unwrapErr()));
 

@@ -1,6 +1,10 @@
 // credits to Eclipse Menu
 
 #include "../core/bot.hpp"
+#include <algorithm>
+#include <cmath>
+#include <utility>
+#include <vector>
 #include "../utils/assembler.hpp"
 
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -22,20 +26,9 @@ using TicksType = GEODE_WINDOWS(uint32_t) GEODE_ANDROID64(uint32_t) GEODE_ANDROI
     GEODE_IOS(float) GEODE_ARM_MAC(float) GEODE_INTEL_MAC(float);
 
 static TicksType g_expectedTicks = 0;
-#ifdef GEODE_IS_IOS
-// iOS launcher has a secret space to store data, and it's located at 0x8b8000
-// 8 bytes are reserved for geode itself, so we can just skip 8 bytes
-constexpr uintptr_t g_jitlessSpace = 0x8c4008; // omg boob :o
-static TicksType* g_expectedTicksPtr = &g_expectedTicks;
-
-TicksType& expectedTicks() {
-    return *g_expectedTicksPtr;
-}
-#else
 TicksType& expectedTicks() {
     return g_expectedTicks;
 }
-#endif
 
 void resetTPSBypassState() {
     g_expectedTicks = 0;
@@ -129,17 +122,12 @@ void applyPatches() {
 
 #ifdef GEODE_IS_IOS
     if (geode::Loader::get()->isPatchless()) {
-        using namespace arm64;
-        g_expectedTicksPtr = std::bit_cast<TicksType*>(geode::base::get() + g_jitlessSpace);
-        static_assert(GEODE_COMP_GD_VERSION == 22081,
-                      "TPS Bypass: JIT-less patch is only supported for GD 2.2081");
-#define PATCH_ADDR 0x1fe724
-        GEODE_MOD_STATIC_PATCH(PATCH_ADDR,
-                               Builder()
-                                   .adrp(Register::x9, g_jitlessSpace - ((PATCH_ADDR >> 12) << 12))
-                                   .ldr(FloatRegister::s0, Register::x9, 0x8)
-                                   .pad_nops(40)
-                                   .build_array<40>());
+        geode::log::error(
+            "TPS Bypass: the JIT-less patch has no verified offsets for GD 2.2091, so the TPS "
+            "bypass is disabled on patchless iOS"
+        );
+        Bot::get().setTpsEnabled(false);
+        return;
     } else {
 // we can do normal patches with JIT
 #endif

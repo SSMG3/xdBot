@@ -1,6 +1,9 @@
 #pragma once
 
+#include <string>
+
 #include "../../core/bot.hpp"
+#include "../../utils/fs_compat.hpp"
 
 #include "../layers/record_layer.hpp"
 
@@ -123,12 +126,12 @@ class RenderPresetsLayer : public geode::Popup {
 
     void openRendersFolder(CCObject *) {
         std::filesystem::path path =
-            Mod::get()->getSettingValue<std::filesystem::path>("render_folder");
+            xdfs::toStd(Mod::get()->getSettingValue<asp::fs::Path>("render_folder"));
 
         if (std::filesystem::exists(path))
-            file::openFolder(path);
-        else if (geode::utils::file::createDirectoryAll(path).isOk())
-            file::openFolder(path);
+            file::openFolder(xdfs::toAsp(path));
+        else if (geode::utils::file::createDirectoryAll(xdfs::toAsp(path)).isOk())
+            file::openFolder(xdfs::toAsp(path));
         else
             FLAlertLayer::create(
                 "Error", "There was an error getting the folder. ID: 4", "OK")

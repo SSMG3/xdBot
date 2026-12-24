@@ -1,4 +1,9 @@
 #include "macro_repair_flow.hpp"
+#include <algorithm>
+#include <system_error>
+#include <utility>
+#include <vector>
+#include "../utils/fs_compat.hpp"
 
 #include "macro_repair.hpp"
 #include "../core/macro_conversion.hpp"
@@ -62,7 +67,7 @@ void startTrial();
 void conclude(bool tested, std::string const& skipReason);
 
 std::string pathKey(std::filesystem::path const& path) {
-    return geode::utils::string::pathToString(path);
+    return xdfs::pathToString(path);
 }
 
 SaveFormat formatFor(std::filesystem::path const& path) {
@@ -307,7 +312,7 @@ bool writeReplay(BotReplay& replay, std::filesystem::path const& path) {
     auto temp = path;
     temp += ".tmp";
 
-    if (geode::utils::file::writeBinary(temp, data).isErr())
+    if (geode::utils::file::writeBinary(xdfs::toAsp(temp), data).isErr())
         return false;
 
     std::error_code ec;
@@ -363,7 +368,7 @@ void commit(std::shared_ptr<Session> session,
         alertBox("Macro Repair",
                  fmt::format("<cr>Saving failed.</c> Your original macro is untouched. A copy was "
                              "also kept as <cy>{}</c>.",
-                             geode::utils::string::pathToString(backup->filename())));
+                             xdfs::pathToString(backup->filename())));
         return;
     }
 
@@ -375,7 +380,7 @@ void commit(std::shared_ptr<Session> session,
         body += "\n\nCleanup: " + cleanup + ".";
 
     body += fmt::format("\n\nThe original was saved as <cy>{}</c>.",
-                        geode::utils::string::pathToString(backup->filename()));
+                        xdfs::pathToString(backup->filename()));
 
     alertBox("Macro Repair", body);
 }
@@ -625,7 +630,7 @@ void begin(std::filesystem::path const& path) {
     if (g_session)
         return;
 
-    log::info("[Macro Repair] checking {}", path);
+    log::info("[Macro Repair] checking {}", xdfs::pathToString(path));
 
     auto loaded = macro_conversion::load(path);
     if (loaded.replay.inputs.empty()) {

@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string>
+#include <vector>
+
 #include <Geode/Geode.hpp>
 
 #include "ffmpeg/events.hpp"

@@ -1,4 +1,9 @@
 #include "trajectory.hpp"
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <chrono>
 
 #include <Geode/modify/EffectGameObject.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -179,12 +184,12 @@ struct LayerStateGuard {
     PlayLayer* pl = nullptr;
     GJGameState gameState;
     EffectManagerState effectState;
-    gd::vector<SavedObjectStateRef> dynamicObjects;
-    gd::vector<SavedActiveObjectState> activeObjects;
-    gd::vector<SavedSpecialObjectState> specialObjects;
-    gd::unordered_map<int, int> persistentItemMap;
+    std::vector<SavedObjectStateRef> dynamicObjects;
+    std::vector<SavedActiveObjectState> activeObjects;
+    std::vector<SavedSpecialObjectState> specialObjects;
+    std::unordered_map<int, int> persistentItemMap;
     std::array<float, 2000> varianceValues = {};
-    gd::vector<GameObject*> calcNonEffectObjects;
+    std::vector<GameObject*> calcNonEffectObjects;
     int calcNonEffectObjectsSize = 0;
     uint64_t randomSeed = 0;
     bool hasEffectState = false;
@@ -259,8 +264,8 @@ void clearCollisionState(PlayerObject* player) {
     player->m_collidedRightMinX = 0.0;
     player->m_unkA29 = false;
     clearCollisionLogs(player);
-    player->m_unk50C = -1;
-    player->m_unk510 = -1;
+    player->m_prevCollisionBottom = -1;
+    player->m_prevCollisionTop = -1;
     player->m_lastCollisionBottom = -1;
     player->m_lastCollisionTop = -1;
     player->m_lastCollisionLeft = -1;
@@ -349,9 +354,9 @@ float advanceGameClock(PlayLayer* pl, PlayerObject* p1, PlayerObject* p2) {
         timeWarp = 1.f;
 
     pl->m_gameState.m_totalTime += physicsSeconds;
-    pl->m_gameState.m_unkDouble3 += physicsSeconds / timeWarp;
+    pl->m_gameState.m_bestTime += physicsSeconds / timeWarp;
     pl->m_gameState.m_currentProgress++;
-    pl->m_gameState.m_unkUint5 += static_cast<int>(std::round(timeWarp * 1000.f));
+    pl->m_gameState.m_positionHistoryTime += static_cast<int>(std::round(timeWarp * 1000.f));
 
     if (p1)
         p1->m_totalTime += physicsSeconds;
@@ -382,9 +387,9 @@ void updateFakePlayer(PlayerObject* player, float delta) {
     player->m_maybeReducedEffects = false;
     player->update(delta);
     player->m_maybeReducedEffects = reducedEffects;
-    player->m_unkUnused3 = player->getRotation();
+    player->m_lastRotation = player->getRotation();
     player->updateRotation(delta);
-    player->m_shipRotation = player->getPosition();
+    player->m_lastPlayerPos = player->getPosition();
 }
 
 
@@ -442,7 +447,7 @@ void flipGravityForTrajectory(PlayerObject* player, bool gravity) {
         target->m_isUpsideDown = targetGravity;
         target->m_lastFlipTime = target->m_totalTime;
         if (target->m_wasOnSlope || target->m_isOnSlope)
-            target->m_slopeFlipGravityRelated = !target->m_slopeFlipGravityRelated;
+            target->m_slopeIsDownhill = !target->m_slopeIsDownhill;
 
         clearCollisionState(target);
         target->m_yVelocity *= 0.5;
@@ -451,7 +456,7 @@ void flipGravityForTrajectory(PlayerObject* player, bool gravity) {
         if (target->m_isBall) {
             target->m_isRotating = false;
             target->m_isBallRotating = false;
-            target->m_isBallRotating2 = false;
+            target->m_ballSpinning = false;
             target->m_rotationSpeed = 0.0;
             target->runBallRotation2();
         }
@@ -460,7 +465,7 @@ void flipGravityForTrajectory(PlayerObject* player, bool gravity) {
     flipSingle(player, gravity);
 
     auto* layer = GJBaseGameLayer::get();
-    if (!layer || !ShowTrajectory::isFakePlayer(player) || layer->m_gameState.m_unkBool31 ||
+    if (!layer || !ShowTrajectory::isFakePlayer(player) || layer->m_gameState.m_unlinkDualGravity ||
         !layer->m_gameState.m_isDualMode || layer->m_levelSettings->m_twoPlayerMode) {
         return;
     }
@@ -485,8 +490,8 @@ void propellPlayerForTrajectory(PlayerObject* player, float force, bool, int) {
     if (!player)
         return;
 
-    player->m_maybeIsBoosted = true;
-    player->m_isOnGround2 = false;
+    player->m_isRising = true;
+    player->m_touchingGround = false;
     player->m_isOnGround = false;
     player->m_isOnSlope = false;
     player->m_wasOnSlope = false;
@@ -500,7 +505,7 @@ void propellPlayerForTrajectory(PlayerObject* player, float force, bool, int) {
     if (!player->m_isLocked && !player->m_isDashing) {
         player->m_isRotating = false;
         player->m_isBallRotating = false;
-        player->m_isBallRotating2 = false;
+        player->m_ballSpinning = false;
         player->m_rotationSpeed = 0.0;
         if (!player->m_isBall)
             player->runBallRotation(player->m_yVelocity);
@@ -548,7 +553,7 @@ void startDashingForTrajectory(PlayerObject* player, DashRingObject* ring) {
     player->m_isDashing = true;
     player->m_lastLandTime = 0.0;
     player->m_isRotating = false;
-    player->m_isBallRotating2 = false;
+    player->m_ballSpinning = false;
     player->m_isBallRotating = false;
     player->m_rotationSpeed = 0.0;
     player->m_dashRing = ring;
@@ -756,9 +761,9 @@ void bumpPlayerForTrajectory(GJBaseGameLayer* layer, PlayerObject* player, Effec
 void ringJumpForTrajectory(PlayerObject* player, RingObject* ring) {
     if (!player || !ring || player->m_isDead)
         return;
-    if (player->m_ringRelatedSet.find(ring->m_uniqueID) != player->m_ringRelatedSet.end())
+    if (player->m_usedRings.find(ring->m_uniqueID) != player->m_usedRings.end())
         return;
-    if (!player->m_stateRingJump2 || player->m_isDashing || !player->m_stateJumpBuffered)
+    if (!player->m_statePreJump || player->m_isDashing || !player->m_stateJumpBuffered)
         return;
 
     bool custom = ring->m_objectType == GameObjectType::CustomRing;
@@ -779,8 +784,8 @@ void ringJumpForTrajectory(PlayerObject* player, RingObject* ring) {
     if (ring->m_isReverse)
         player->reversePlayer(ring);
 
-    player->m_ringJumpRelated = true;
-    player->m_ringRelatedSet.insert(ring->m_uniqueID);
+    player->m_usedRingThisStep = true;
+    player->m_usedRings.insert(ring->m_uniqueID);
     if (custom)
         player->m_touchedCustomRing = true;
     else if (teleport)
@@ -791,7 +796,7 @@ void ringJumpForTrajectory(PlayerObject* player, RingObject* ring) {
     if (player->m_touchingRings)
         player->m_touchingRings->removeObject(ring, true);
     if (!custom && !teleport)
-        player->m_padRingRelated = true;
+        player->m_ringJumpedSincePress = true;
 
     if (custom)
         return;
@@ -835,7 +840,7 @@ void ringJumpForTrajectory(PlayerObject* player, RingObject* ring) {
         player->setYVelocity(velocity, 1);
         if (!player->m_isBall && !player->m_isLocked && !player->m_isDashing) {
             player->m_isRotating = false;
-            player->m_isBallRotating2 = false;
+            player->m_ballSpinning = false;
             player->m_isBallRotating = false;
             player->m_rotationSpeed = 0.0;
             player->runNormalRotation(0, 1.0);
@@ -873,15 +878,15 @@ void ringJumpForTrajectory(PlayerObject* player, RingObject* ring) {
 
     float sizeGravity = player->m_vehicleSize != 1.f ? 0.8f : 1.f;
     player->setYVelocity(gravitySign(player) * yStart * sizeGravity, gravitySign(player));
-    player->m_maybeIsBoosted = true;
-    player->m_isOnGround2 = false;
+    player->m_isRising = true;
+    player->m_touchingGround = false;
     player->m_isOnGround = false;
     player->m_lastGroundedPos = player->getPosition();
     player->m_hasEverHitRing = true;
 
     if (!player->m_isBall && !player->m_isLocked && !player->m_isDashing) {
         player->m_isRotating = false;
-        player->m_isBallRotating2 = false;
+        player->m_ballSpinning = false;
         player->m_isBallRotating = false;
         player->m_rotationSpeed = 0.0;
         player->runNormalRotation(0, 1.0);
@@ -1202,7 +1207,7 @@ bool handleGravityPadForTrajectory(GJBaseGameLayer* layer, PlayerObject* player,
     rememberPortalActivation(player, effect);
     propellPlayerForTrajectory(player, 0.8f, true, static_cast<int>(GameObjectType::GravityPad));
     flipGravityForTrajectory(player, !facingDown);
-    player->m_padRingRelated = true;
+    player->m_ringJumpedSincePress = true;
     return true;
 }
 
@@ -1235,11 +1240,11 @@ bool handleSpecialObjectForTrajectory(PlayerObject* player, GameObject* object) 
 
         int forceID = forceBlock->m_forceID;
         if (forceID > 0) {
-            if (player->m_jumpPadRelated.contains(forceID) &&
-                player->m_jumpPadRelated.at(forceID)) {
+            if (player->m_touchedForceIds.contains(forceID) &&
+                player->m_touchedForceIds.at(forceID)) {
                 return false;
             }
-            player->m_jumpPadRelated.insert({forceID, true});
+            player->m_touchedForceIds.insert({forceID, true});
         }
         player->m_stateForceVector += forceBlock->calculateForceToTarget(player);
     }
@@ -1326,7 +1331,7 @@ bool handleEffectCollisionForTrajectory(
     return false;
 }
 
-void queueCollisionObject(gd::vector<GameObject*>& objects, int& count, int& capacity, GameObject* object) {
+void queueCollisionObject(std::vector<GameObject*>& objects, int& count, int& capacity, GameObject* object) {
     if (count < capacity)
         objects.at(count) = object;
     else {
@@ -1339,7 +1344,7 @@ void queueCollisionObject(gd::vector<GameObject*>& objects, int& count, int& cap
 void collisionCheckObjectsForTrajectory(
     GJBaseGameLayer* layer,
     PlayerObject* player,
-    gd::vector<GameObject*>* objects,
+    std::vector<GameObject*>* objects,
     int objectCount,
     float dt
 ) {
@@ -1745,7 +1750,7 @@ void ShowTrajectory::updateTrajectory(PlayLayer* pl) {
     if (!pl || !pl->m_player1)
         return;
 
-    geode::utils::Timer totalTimer;
+    auto totalStart = std::chrono::steady_clock::now();
     auto& bot = Bot::get();
     if (!bot.showTrajectory) {
         clearTrajectory();
@@ -1802,7 +1807,9 @@ void ShowTrajectory::updateTrajectory(PlayLayer* pl) {
     hideFakePlayer(t.m_fakePlayer1);
     hideFakePlayer(t.m_fakePlayer2);
 
-    auto totalMs = totalTimer.elapsed<>();
+    int64_t totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - totalStart
+    ).count();
     g_lastTrajectoryRefreshMs = totalMs;
     if (shouldLogSlowTrajectory(totalMs)) {
         log::info(
@@ -2150,9 +2157,9 @@ void ShowTrajectory::shutdown() {
 }
 
 class $modify(TrajectoryPlayLayer, PlayLayer) {
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
         ShowTrajectory::uninit();
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects))
+        if (!PlayLayer::init(level, dontCreateObjects))
             return false;
 
         ShowTrajectory::initForLayer(this);
@@ -2208,7 +2215,7 @@ class $modify(TrajectoryPauseLayer, PauseLayer) {
 };
 
 class $modify(TrajectoryBaseGameLayer, GJBaseGameLayer) {
-    void collisionCheckObjects(PlayerObject* player, gd::vector<GameObject*>* objects, int objectCount, float dt) {
+    void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int objectCount, float dt) {
         if (ShowTrajectory::isFakePlayer(player)) {
             collisionCheckObjectsForTrajectory(this, player, objects, objectCount, dt);
             return;
@@ -2400,7 +2407,7 @@ class $modify(TrajectoryGameObject, GameObject) {
 };
 
 class $modify(TrajectoryEffectGameObject, EffectGameObject) {
-    void triggerObject(GJBaseGameLayer* layer, int id, gd::vector<int> const* groups) {
+    void triggerObject(GJBaseGameLayer* layer, int id, std::vector<int> const* groups) {
         if (trajectory().creatingTrajectory) {
             ShowTrajectory::snapshotObject(this);
             return;

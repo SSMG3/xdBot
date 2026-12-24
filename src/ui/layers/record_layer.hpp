@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string>
+#include <vector>
+
 #include "../../core/bot.hpp"
 
 #include <Geode/Geode.hpp>
@@ -26,7 +29,7 @@ struct RecordSetting {
 
 const float ySettingPositions[6]{76.5f, 47.5f, 18.5f, -11.5f, -40.5f, -69.5f};
 
-class RecordLayer : public geode::Popup, public TextInputDelegate {
+class RecordLayer : public geode::Popup {
   public:
     CCMenuItemToggler *recording = nullptr;
     CCMenuItemToggler *playing = nullptr;
@@ -71,40 +74,31 @@ class RecordLayer : public geode::Popup, public TextInputDelegate {
 
     ~RecordLayer() override {
         if (widthInput) {
-            widthInput->defocus();
-            widthInput->setDelegate(nullptr);
+            widthInput->unfocus();
         }
         if (heightInput) {
-            heightInput->defocus();
-            heightInput->setDelegate(nullptr);
+            heightInput->unfocus();
         }
         if (bitrateInput) {
-            bitrateInput->defocus();
-            bitrateInput->setDelegate(nullptr);
+            bitrateInput->unfocus();
         }
         if (fpsInput) {
-            fpsInput->defocus();
-            fpsInput->setDelegate(nullptr);
+            fpsInput->unfocus();
         }
         if (codecInput) {
-            codecInput->defocus();
-            codecInput->setDelegate(nullptr);
+            codecInput->unfocus();
         }
         if (seedInput) {
-            seedInput->defocus();
-            seedInput->setDelegate(nullptr);
+            seedInput->unfocus();
         }
         if (speedhackInput) {
-            speedhackInput->defocus();
-            speedhackInput->setDelegate(nullptr);
+            speedhackInput->unfocus();
         }
         if (respawnInput) {
-            respawnInput->defocus();
-            respawnInput->setDelegate(nullptr);
+            respawnInput->unfocus();
         }
         if (tpsInput) {
-            tpsInput->defocus();
-            tpsInput->setDelegate(nullptr);
+            tpsInput->unfocus();
         }
         cocos2d::CCTouchDispatcher::get()->unregisterForcePrio(this);
         Bot::get().layer = nullptr;
@@ -125,7 +119,7 @@ class RecordLayer : public geode::Popup, public TextInputDelegate {
 
     virtual void onClose(cocos2d::CCObject *) override;
 
-    void textChanged(CCTextInputNode *node) override;
+    void textChanged(geode::TextInput* node);
 
     void checkSpeedhack();
 

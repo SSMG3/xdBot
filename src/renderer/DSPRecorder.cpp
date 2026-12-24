@@ -1,4 +1,6 @@
 #include "DSPRecorder.hpp"
+#include <utility>
+#include <vector>
 #include <Geode/binding/FMODAudioEngine.hpp>
 #include <Geode/loader/Log.hpp>
 

@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string>
+#include <vector>
+
 #include "bot.hpp"
 
 namespace macro_conversion {

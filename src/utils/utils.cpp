@@ -1,4 +1,6 @@
 #include "utils.hpp"
+#include <chrono>
+#include <string>
 
 using namespace geode::prelude;
 
@@ -58,11 +60,8 @@ void Utils::setTextInputEnabled(
 
     input->getBGSprite()->setOpacity(enabled ? enabledBg : disabledBg);
     input->setEnabled(enabled);
-    input->getInputNode()->m_textLabel->setOpacity(enabled ? enabledText : disabledText);
+    input->getContentLabel()->setOpacity(enabled ? enabledText : disabledText);
 
-    if (!enabled) {
-        input->getInputNode()->detachWithIME();
-        input->getInputNode()->onClickTrackNode(false);
-        input->getInputNode()->m_cursor->setVisible(false);
-    }
+    if (!enabled)
+        input->unfocus();
 }

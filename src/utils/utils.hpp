@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 #include <Geode/Geode.hpp>
 
 class Utils {

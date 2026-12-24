@@ -1,4 +1,5 @@
 #include "game_ui.hpp"
+#include <string>
 
 #include <Geode/modify/PlayLayer.hpp>
 

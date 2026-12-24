@@ -1,4 +1,5 @@
 #include "button_edit_layer.hpp"
+#include <string>
 #include "game_ui.hpp"
 
 $execute{

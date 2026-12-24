@@ -1,4 +1,5 @@
 #include <Geode/Geode.hpp>
+#include <string>
 #include <Geode/Prelude.hpp>
 
 #include "../../utils/utils.hpp"

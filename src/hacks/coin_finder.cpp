@@ -1,4 +1,5 @@
 #include "coin_finder.hpp"
+#include <vector>
 
 #include "../core/bot.hpp"
 

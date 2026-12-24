@@ -1,5 +1,9 @@
 #pragma once
 
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include <Geode/Geode.hpp>
 #include <Geode/Prelude.hpp>
 
@@ -18,7 +22,7 @@ struct InputText {
     std::string action;
 };
 
-class MacroEditLayer : public geode::Popup, public TextInputDelegate {
+class MacroEditLayer : public geode::Popup {
 
   private:
     bool init() override;
@@ -27,7 +31,7 @@ class MacroEditLayer : public geode::Popup, public TextInputDelegate {
 
     void keyBackClicked() override { onClose(nullptr); }
 
-    void textChanged(CCTextInputNode *input) override;
+    void textChanged(geode::TextInput* input);
 
     ~MacroEditLayer() override;
 

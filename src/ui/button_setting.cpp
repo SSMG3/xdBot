@@ -1,4 +1,6 @@
 #include "../core/bot.hpp"
+#include <memory>
+#include <string>
 #include "layers/record_layer.hpp"
 
 #include <Geode/loader/Mod.hpp>

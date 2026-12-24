@@ -1,4 +1,5 @@
 #include "updater.hpp"
+#include <string>
 
 #include "bot.hpp"
 #include "../trajectory/trajectory.hpp"
