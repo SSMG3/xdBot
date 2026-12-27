@@ -36,3 +36,14 @@ CPMAddPackage("gh:maxnut/GDR-converter#71104a9")
 target_link_libraries(${PROJECT_NAME} sinaps libGDR GDRconverter)
 
 setup_geode_mod(${PROJECT_NAME})
+
+# Geode skips mod identity setup when CLI calls are disabled.
+if (GEODE_DISABLE_CLI_CALLS)
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/mod.json" XDBOT_MOD_JSON)
+    string(JSON XDBOT_MOD_ID GET "${XDBOT_MOD_JSON}" id)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE GEODE_MOD_ID="${XDBOT_MOD_ID}")
+    set_target_properties(${PROJECT_NAME} PROPERTIES PREFIX "" OUTPUT_NAME "${XDBOT_MOD_ID}")
+    if (DEFINED GEODE_MOD_BINARY_SUFFIX)
+        set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX "${GEODE_MOD_BINARY_SUFFIX}")
+    endif()
+endif()

@@ -247,12 +247,13 @@ class $modify(BGLHook, GJBaseGameLayer) {
 
     void handlePlaying(int frame) {
         auto& bot = Bot::get();
-        if (m_levelEndAnimationStarted)
+        if (m_levelEndAnimationStarted || !m_player1)
             return;
 
         if (m_player1->m_isDead) {
             m_player1->releaseAllButtons();
-            m_player2->releaseAllButtons();
+            if (m_player2)
+                m_player2->releaseAllButtons();
             return;
         }
 
@@ -261,12 +262,13 @@ class $modify(BGLHook, GJBaseGameLayer) {
         while (bot.currentAction < bot.replay.inputs.size() &&
                frame >= bot.replay.inputs[bot.currentAction].frame) {
             auto input = bot.replay.inputs[bot.currentAction];
-            if (frame != bot.respawnFrame) {
-                input.player2 = !input.player2;
+            // Preserve inputs scheduled on the respawn frame for the next step.
+            if (frame == bot.respawnFrame)
+                break;
 
-                m_fields->queuedMacroInputs++;
-                queueButton(input.button, input.down, input.player2, 0.0);
-            }
+            input.player2 = !input.player2;
+            m_fields->queuedMacroInputs++;
+            queueButton(input.button, input.down, input.player2, 0.0);
             bot.currentAction++;
             bot.safeMode = true;
         }
@@ -283,6 +285,9 @@ class $modify(BGLHook, GJBaseGameLayer) {
         }
 
         if (!(bot.frameFixes || bot.inputFixes) || !PlayLayer::get())
+            return;
+
+        if (m_gameState.m_isDualMode && !m_player2)
             return;
 
         while (bot.currentFrameFix < bot.replay.frameFixes.size() &&

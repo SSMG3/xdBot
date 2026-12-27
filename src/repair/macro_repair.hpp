@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <vector>
 
@@ -15,7 +16,7 @@ namespace macro_repair {
 
 constexpr int kTimingModelVersion = 2600;
 constexpr int kMaxButton = 3;
-constexpr double kGraceSeconds = 3.0;
+constexpr double kGraceSeconds = 30.0;
 constexpr uint64_t kRewindTolerance = 4;
 constexpr int kMaxInputShift = 8;
 constexpr int kFixShiftWindow = 12;
@@ -24,6 +25,12 @@ constexpr int kSustain = 2;
 constexpr uint64_t kMinAgree = 6;
 constexpr uint64_t kReliableAgree = 20;
 constexpr size_t kMinTraceSamples = 30;
+
+inline bool validFramerate(double fps) {
+    // The game uses an int frame counter, including the post-input timeout.
+    return std::isfinite(fps) && fps > 0.0 &&
+           fps <= static_cast<double>(std::numeric_limits<int>::max()) / kGraceSeconds;
+}
 
 enum class Era { Current, Legacy, Other };
 
@@ -58,6 +65,7 @@ struct Report {
     size_t frameFixes = 0;
     size_t outOfOrderInputs = 0;
     size_t invalidButtons = 0;
+    size_t invalidFrames = 0;
     size_t duplicateInputs = 0;
     size_t orphanReleases = 0;
     size_t outOfOrderFixes = 0;
@@ -68,7 +76,7 @@ struct Report {
     size_t heldAtEnd = 0;
 
     size_t changes() const {
-        return outOfOrderInputs + invalidButtons + duplicateInputs + orphanReleases +
+        return outOfOrderInputs + invalidButtons + invalidFrames + duplicateInputs + orphanReleases +
                outOfOrderFixes + duplicateFixes + invalidFixes + (badFramerate ? 1 : 0);
     }
 
@@ -96,10 +104,15 @@ void repairInputs(std::vector<In>& inputs, Report& report) {
     bool seen[2][kMaxButton + 1] = {};
     uint64_t lastFrame[2][kMaxButton + 1] = {};
 
-    std::vector<In> kept;
-    kept.reserve(inputs.size());
+    size_t kept = 0;
 
-    for (auto const& input : inputs) {
+    for (size_t i = 0; i < inputs.size(); ++i) {
+        auto const& input = inputs[i];
+        // The game frame counter is a signed int. Frames outside its range cannot play.
+        if (static_cast<uintmax_t>(input.frame) > static_cast<uintmax_t>(std::numeric_limits<int>::max())) {
+            ++report.invalidFrames;
+            continue;
+        }
         int button = static_cast<int>(input.button);
         if (button < 1 || button > kMaxButton) {
             ++report.invalidButtons;
@@ -131,7 +144,9 @@ void repairInputs(std::vector<In>& inputs, Report& report) {
 
         seen[player][button] = true;
         lastFrame[player][button] = input.frame;
-        kept.push_back(input);
+        if (kept != i)
+            inputs[kept] = std::move(inputs[i]);
+        ++kept;
     }
 
     for (int player = 0; player < 2; ++player) {
@@ -141,57 +156,58 @@ void repairInputs(std::vector<In>& inputs, Report& report) {
         }
     }
 
-    inputs = std::move(kept);
+    inputs.resize(kept);
 }
 
 template <class Fx>
 void repairFrameFixes(std::vector<Fx>& fixes, Report& report) {
     report.frameFixes = fixes.size();
 
-    std::vector<Fx> valid;
-    valid.reserve(fixes.size());
-
-    for (auto const& fix : fixes) {
-        bool finite = std::isfinite(fix.p1.pos.x) && std::isfinite(fix.p1.pos.y) &&
-                      std::isfinite(fix.p2.pos.x) && std::isfinite(fix.p2.pos.y);
-        if (!finite || fix.frame < 0) {
+    size_t kept = 0;
+    for (size_t i = 0; i < fixes.size(); ++i) {
+        auto const& fix = fixes[i];
+        auto validPlayer = [](auto const& player) {
+            return std::isfinite(player.pos.x) && std::isfinite(player.pos.y) &&
+                   std::isfinite(player.rotation) && std::isfinite(player.xVelocity) &&
+                   std::isfinite(player.yVelocity);
+        };
+        if (fix.frame < 0 || !validPlayer(fix.p1) || !validPlayer(fix.p2)) {
             ++report.invalidFixes;
             continue;
         }
-        valid.push_back(fix);
-    }
-
-    for (size_t i = 1; i < valid.size(); ++i) {
-        if (valid[i].frame < valid[i - 1].frame)
+        if (kept > 0 && fix.frame < fixes[kept - 1].frame)
             ++report.outOfOrderFixes;
+        if (kept != i)
+            fixes[kept] = std::move(fixes[i]);
+        ++kept;
     }
+    fixes.resize(kept);
 
     if (report.outOfOrderFixes > 0) {
-        std::stable_sort(valid.begin(), valid.end(), [](Fx const& a, Fx const& b) {
+        std::stable_sort(fixes.begin(), fixes.end(), [](Fx const& a, Fx const& b) {
             return a.frame < b.frame;
         });
     }
 
-    std::vector<Fx> unique;
-    unique.reserve(valid.size());
-
-    for (auto& fix : valid) {
-        if (!unique.empty() && unique.back().frame == fix.frame) {
-            unique.back() = std::move(fix);
+    size_t unique = 0;
+    for (size_t i = 0; i < fixes.size(); ++i) {
+        if (unique > 0 && fixes[unique - 1].frame == fixes[i].frame) {
+            fixes[unique - 1] = std::move(fixes[i]);
             ++report.duplicateFixes;
-            continue;
+        } else {
+            if (unique != i)
+                fixes[unique] = std::move(fixes[i]);
+            ++unique;
         }
-        unique.push_back(std::move(fix));
     }
-
-    fixes = std::move(unique);
+    fixes.resize(unique);
 }
 
 template <class In, class Fx>
 Report repair(std::vector<In>& inputs, std::vector<Fx>& fixes, double& framerate) {
     Report report;
 
-    if (!std::isfinite(framerate) || framerate <= 0.0) {
+    if (!validFramerate(framerate)) {
         framerate = 240.0;
         report.badFramerate = true;
     }
@@ -208,43 +224,58 @@ Report analyze(std::vector<In> const& inputs, std::vector<Fx> const& fixes, doub
     return repair(inputsCopy, fixesCopy, framerate);
 }
 
+// Shift a nonnegative frame without overflowing either signed or unsigned types.
+template <class Frame>
+Frame shiftedFrame(Frame frame, int delta, uint64_t minimum, uint64_t maximum, size_t& clamped) {
+    static_assert(std::is_integral_v<Frame>);
+    uint64_t value = static_cast<uint64_t>(frame);
+    if (value > maximum) {
+        ++clamped;
+        value = maximum;
+    }
+    if (delta >= 0) {
+        auto amount = static_cast<uint64_t>(delta);
+        if (amount > maximum - value) {
+            ++clamped;
+            return static_cast<Frame>(maximum);
+        }
+        return static_cast<Frame>(value + amount);
+    }
+    auto amount = static_cast<uint64_t>(-static_cast<int64_t>(delta));
+    if (amount > value || value - amount < minimum) {
+        ++clamped;
+        return static_cast<Frame>(minimum);
+    }
+    return static_cast<Frame>(value - amount);
+}
+
 template <class In>
 size_t shiftInputs(std::vector<In>& inputs, int delta) {
     size_t clamped = 0;
-
     for (auto& input : inputs) {
-        int64_t frame = static_cast<int64_t>(input.frame);
-        int64_t value = frame + delta;
-
-        if (delta < 0) {
-            if (frame <= 0) {
-                value = frame;
-            } else if (value < 1) {
-                ++clamped;
-                value = 1;
-            }
-        }
-
-        input.frame = static_cast<decltype(input.frame)>(value);
+        if (input.frame == 0 && delta < 0)
+            continue;
+        using Frame = decltype(input.frame);
+        auto maximum = std::min<uint64_t>(std::numeric_limits<Frame>::max(),
+                                          std::numeric_limits<int>::max());
+        input.frame = shiftedFrame(input.frame, delta, input.frame > 0 ? 1 : 0, maximum, clamped);
     }
-
     return clamped;
 }
 
 template <class Fx>
 size_t shiftFixes(std::vector<Fx>& fixes, int delta) {
     size_t clamped = 0;
-
     for (auto& fix : fixes) {
-        int64_t value = static_cast<int64_t>(fix.frame) + delta;
-        if (value < 0) {
-            ++clamped;
-            value = 0;
+        using Frame = decltype(fix.frame);
+        if constexpr (std::is_signed_v<Frame>) {
+            if (fix.frame < 0) {
+                ++clamped;
+                fix.frame = 0;
+            }
         }
-
-        fix.frame = static_cast<decltype(fix.frame)>(value);
+        fix.frame = shiftedFrame(fix.frame, delta, 0, std::numeric_limits<Frame>::max(), clamped);
     }
-
     return clamped;
 }
 
@@ -357,7 +388,7 @@ Trace traceFromFixes(std::vector<Fx> const& fixes) {
 }
 
 inline double tolerance(double framerate) {
-    if (!std::isfinite(framerate) || framerate <= 0.0)
+    if (!validFramerate(framerate))
         framerate = 240.0;
 
     return std::max(0.05, kBaseTolerance * 240.0 / framerate);
@@ -402,6 +433,7 @@ class AlignmentMonitor {
         m_tolerance = tolerance(framerate);
         m_states.clear();
         m_observed = 0;
+        m_lastObservedFrame = -1;
 
         for (int shift = -window; shift <= window; ++shift) {
             ShiftState state;
@@ -411,9 +443,10 @@ class AlignmentMonitor {
     }
 
     void observe(Sample const& actual) {
-        if (!m_recorded)
+        if (!m_recorded || actual.frame <= m_lastObservedFrame)
             return;
 
+        m_lastObservedFrame = actual.frame;
         ++m_observed;
 
         for (auto& state : m_states) {
@@ -496,16 +529,17 @@ class AlignmentMonitor {
     double m_tolerance = kBaseTolerance;
     std::vector<ShiftState> m_states;
     uint64_t m_observed = 0;
+    int64_t m_lastObservedFrame = -1;
 };
 
 inline uint64_t graceFrames(double framerate) {
-    if (!std::isfinite(framerate) || framerate <= 0.0)
+    if (!validFramerate(framerate))
         framerate = 240.0;
 
     return static_cast<uint64_t>(std::max(1.0, std::round(framerate * kGraceSeconds)));
 }
 
-enum class Signal { Running, Reached, Died };
+enum class Signal { Running, Reached, Died, Exhausted };
 
 struct Observation {
     Signal signal = Signal::Running;
@@ -538,7 +572,7 @@ class TrialWatch {
             return {Signal::Reached, frame};
         }
 
-        if (frame + kRewindTolerance < m_peak) {
+        if (frame < m_peak && m_peak - frame > kRewindTolerance) {
             m_active = false;
             return {Signal::Died, m_peak};
         }
@@ -551,9 +585,9 @@ class TrialWatch {
                 m_consumedAt = frame;
             }
 
-            if (frame >= m_consumedAt + m_grace) {
+            if (frame >= m_consumedAt && frame - m_consumedAt >= m_grace) {
                 m_active = false;
-                return {Signal::Reached, frame};
+                return {Signal::Exhausted, frame};
             }
         }
 
@@ -584,6 +618,7 @@ struct Candidate {
 
 struct Outcome {
     bool reachedEnd = false;
+    bool inconclusive = false;
     uint64_t progress = 0;
     bool traced = false;
     int alignShift = 0;
@@ -597,12 +632,14 @@ struct Decision {
     bool improved = false;
     bool pure = false;
     bool baselineOk = false;
+    bool baselineInconclusive = false;
     int inputShift = 0;
     int fixShift = 0;
     std::vector<Edit> edits;
     uint64_t baselineProgress = 0;
     uint64_t finalProgress = 0;
     size_t trials = 0;
+    size_t inconclusiveTrials = 0;
 };
 
 inline std::vector<int> globalOrder(int hint) {
@@ -633,14 +670,12 @@ std::vector<In> applyCandidate(std::vector<In> const& base, Candidate const& can
         if (edit.index >= out.size())
             continue;
 
-        int64_t frame = static_cast<int64_t>(out[edit.index].frame);
-        int64_t value = frame + edit.delta;
-        if (value < 1 && frame >= 1)
-            value = 1;
-        if (value < 0)
-            value = 0;
-
-        out[edit.index].frame = static_cast<decltype(out[edit.index].frame)>(value);
+        using Frame = decltype(out[edit.index].frame);
+        size_t clamped = 0;
+        auto maximum = std::min<uint64_t>(std::numeric_limits<Frame>::max(),
+                                          std::numeric_limits<int>::max());
+        out[edit.index].frame = shiftedFrame(out[edit.index].frame, edit.delta,
+                                             out[edit.index].frame > 0 ? 1 : 0, maximum, clamped);
     }
 
     shiftInputs(out, candidate.inputShift);
@@ -672,7 +707,7 @@ class Planner {
     };
 
     Planner(std::vector<In> base, Options options) : m_base(std::move(base)), m_options(options) {
-        if (!std::isfinite(m_options.framerate) || m_options.framerate <= 0.0)
+        if (!validFramerate(m_options.framerate))
             m_options.framerate = 240.0;
 
         m_minGain = std::max<uint64_t>(4, static_cast<uint64_t>(m_options.framerate * 0.025));
@@ -752,6 +787,8 @@ class Planner {
 
         m_pending = false;
         ++m_trials;
+        if (outcome.inconclusive)
+            ++m_inconclusiveTrials;
 
         switch (m_stage) {
             case Stage::Baseline:
@@ -779,7 +816,9 @@ class Planner {
         Decision d;
         d.tested = m_trials > 0;
         d.trials = m_trials;
+        d.inconclusiveTrials = m_inconclusiveTrials;
         d.baselineOk = m_baseline.reachedEnd && m_baselineFixShift == 0;
+        d.baselineInconclusive = m_baseline.inconclusive;
         d.baselineProgress = m_baseline.progress;
         d.inputShift = m_best.inputShift;
         d.fixShift = m_best.fixShift;
@@ -825,7 +864,7 @@ class Planner {
     }
 
     Candidate globalCandidate(int shift) const {
-        int fixShift = m_options.traced ? m_baselineFixShift : shift;
+        int fixShift = !m_options.hasFixes ? 0 : (m_options.traced ? m_baselineFixShift : shift);
         return makeCandidate(shift, fixShift, {}, true);
     }
 
@@ -859,6 +898,11 @@ class Planner {
 
     void onBaseline(Outcome const& outcome) {
         m_baseline = outcome;
+        if (outcome.inconclusive) {
+            m_best.outcome = outcome;
+            m_stage = Stage::Done;
+            return;
+        }
         bool reliable = outcome.traced && outcome.alignAgree >= kReliableAgree;
         m_baselineFixShift = reliable ? outcome.alignShift : 0;
 
@@ -895,6 +939,9 @@ class Planner {
         int shift = m_order[m_globalIndex];
         ++m_globalIndex;
 
+        if (outcome.inconclusive)
+            return;
+
         m_gradientSeen = m_gradientSeen || outcome.progress > m_baseline.progress + kGradientMargin;
 
         if (m_options.traced && !m_hintApplied && outcome.traced &&
@@ -909,7 +956,7 @@ class Planner {
                 m_best.fixShift =
                     outcome.alignAgree >= kMinAgree ? outcome.alignShift : m_baselineFixShift;
             else
-                m_best.fixShift = shift;
+                m_best.fixShift = m_options.hasFixes ? shift : 0;
             m_best.edits.clear();
             m_best.outcome = outcome;
         }
@@ -1041,6 +1088,12 @@ class Planner {
         Edit edit = m_localQueue[m_localIndex];
         ++m_localIndex;
 
+        if (outcome.inconclusive) {
+            if (m_localIndex >= m_localQueue.size())
+                finishLocalBatch();
+            return;
+        }
+
         uint64_t gain = outcome.progress > m_best.outcome.progress
                             ? outcome.progress - m_best.outcome.progress
                             : 0;
@@ -1108,6 +1161,7 @@ class Planner {
     Stage m_stage = Stage::Baseline;
     bool m_pending = false;
     size_t m_trials = 0;
+    size_t m_inconclusiveTrials = 0;
 
     Outcome m_baseline;
     int m_baselineFixShift = 0;

@@ -1,5 +1,6 @@
 #include "bot.hpp"
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <system_error>
 #include "../utils/fs_compat.hpp"
@@ -115,38 +116,34 @@ void Bot::recordAction(int frame, int button, bool player2, bool hold) {
 
     player2 = !player2;
 
-    for (int i = static_cast<int>(bot.replay.inputs.size()) - 1; i >= 0; --i) {
-        auto& last = bot.replay.inputs[i];
-        if (last.button != button || last.player2 != player2)
+    // The latest event on this channel determines whether the button is held.
+    for (auto it = bot.replay.inputs.rbegin(); it != bot.replay.inputs.rend(); ++it) {
+        if (it->button != button || it->player2 != player2)
             continue;
-
-        if (last.down == hold)
+        if (it->down == hold)
             return;
-        break;
+        bot.replay.inputs.emplace_back(frame, button, player2, hold);
+        return;
     }
 
-    if (!hold) {
-        bool hasPress = false;
-        for (int i = static_cast<int>(bot.replay.inputs.size()) - 1; i >= 0; --i) {
-            auto& input = bot.replay.inputs[i];
-            if (input.button == button && input.player2 == player2 && input.down) {
-                hasPress = true;
-                break;
-            }
-        }
-
-        if (!hasPress)
-            return;
-    }
+    // A release without a preceding press cannot change the button state.
+    if (!hold)
+        return;
 
     bot.replay.inputs.emplace_back(frame, button, player2, hold);
 }
 
 void Bot::recordFrameFix(int frame, PlayerObject* p1, PlayerObject* p2) {
+    if (!p1)
+        return;
+
     auto normalizeRotation = [](float rotation) {
-        while (rotation < 0.f || rotation > 360.f)
-            rotation += rotation < 0.f ? 360.f : -360.f;
-        return rotation;
+        if (!std::isfinite(rotation))
+            return 0.f;
+        float normalized = std::fmod(rotation, 360.f);
+        if (normalized < 0.f)
+            normalized += 360.f;
+        return normalized == 0.f && rotation > 0.f ? 360.f : normalized;
     };
 
     gdr_legacy::FrameData p1Data;
@@ -200,7 +197,7 @@ void Bot::autoSave(GJGameLevel* level, int number) {
 void Bot::tryAutosave(GJGameLevel* level, CheckpointObject* cp) {
     auto& bot = Bot::get();
 
-    if (bot.state != state::recording || !bot.autosaveEnabled || !bot.checkpoints.contains(cp))
+    if (!level || !cp || bot.state != state::recording || !bot.autosaveEnabled || !bot.checkpoints.contains(cp))
         return;
 
 #ifdef GEODE_IS_IOS
@@ -229,11 +226,14 @@ void Bot::updateMacroInfo(PlayLayer* pl) {
 
     auto& replay = Bot::get().replay;
     auto* level = pl->m_level;
+    if (!level)
+        return;
 
     replay.ldm = level->m_lowDetailModeToggled;
     replay.levelInfo.id = static_cast<uint32_t>(level->m_levelID.value());
     replay.levelInfo.name = level->m_levelName;
-    replay.author = GJAccountManager::sharedState()->m_username;
+    auto* account = GJAccountManager::sharedState();
+    replay.author = account ? std::string(account->m_username) : "N/A";
     if (replay.author.empty())
         replay.author = "N/A";
 

@@ -1,7 +1,9 @@
 #include "../src/repair/macro_repair.hpp"
+#include "../src/repair/report_pages.hpp"
 
 #include <cassert>
 #include <cstdio>
+#include <fstream>
 #include <limits>
 #include <random>
 #include <unordered_set>
@@ -9,7 +11,7 @@
 using namespace macro_repair;
 
 struct Pt { float x = 0, y = 0; };
-struct FD { Pt pos; float rotation = 0; };
+struct FD { Pt pos; float rotation = 0; double xVelocity = 0, yVelocity = 0; };
 struct FF { int frame = 0; FD p1; FD p2; };
 struct In {
     uint64_t frame = 0;
@@ -41,6 +43,21 @@ static bool sorted(std::vector<In> const& v) {
     for (size_t i = 1; i < v.size(); ++i)
         if (v[i].frame < v[i - 1].frame) return false;
     return true;
+}
+
+static void testReportPages() {
+    auto empty = reportPages("");
+    CHECK(empty.size() == 1 && empty[0].empty());
+    auto pages = reportPages("<cy>" + std::string(400, 'x') + "</c>");
+    CHECK(pages.size() > 1);
+    for (auto const& page : pages) {
+        CHECK(page.find("<cy>") != std::string::npos);
+        CHECK(page.find("</c>") != std::string::npos);
+        CHECK(page.find(std::string(37, 'x')) == std::string::npos);
+    }
+    auto unicode = reportPages(std::string(36, 'a') + "é");
+    CHECK(unicode.size() == 1 && unicode[0].find("\n") != std::string::npos);
+    CHECK(unicode[0].find("é") != std::string::npos);
 }
 
 static void testVersions() {
@@ -130,6 +147,17 @@ static void testFrameFixes() {
     CHECK(fx[1].frame == 30);
 }
 
+static void testNonFiniteFixData() {
+    auto rotation = fix(1);
+    auto velocity = fix(2);
+    rotation.p1.rotation = std::numeric_limits<float>::infinity();
+    velocity.p2.yVelocity = std::numeric_limits<double>::quiet_NaN();
+    std::vector<FF> fixes = {rotation, velocity, fix(3)};
+    Report report;
+    repairFrameFixes(fixes, report);
+    CHECK(report.invalidFixes == 2 && fixes.size() == 1 && fixes[0].frame == 3);
+}
+
 static void testFramerate() {
     std::vector<In> in;
     std::vector<FF> fx;
@@ -142,6 +170,10 @@ static void testFramerate() {
     fr = 360;
     r = repair(in, fx, fr);
     CHECK(!r.badFramerate && fr == 360.0);
+    fr = std::numeric_limits<double>::max();
+    r = repair(in, fx, fr);
+    CHECK(r.badFramerate && fr == 240.0);
+    CHECK(graceFrames(std::numeric_limits<double>::max()) == 7200);
 }
 
 static void testShift() {
@@ -161,11 +193,28 @@ static void testShift() {
     CHECK(in[0].frame == 3 && in[2].frame == 13 && fx[1].frame == 8);
 }
 
+static void testFrameBounds() {
+    std::vector<In> inputs = {{0, 1, false, true}, {1, 1, false, false},
+                              {std::numeric_limits<uint64_t>::max(), 1, false, true}};
+    std::vector<FF> fixes;
+    double fps = 240;
+    auto report = repair(inputs, fixes, fps);
+    CHECK(report.invalidFrames == 1 && inputs.size() == 2);
+    inputs.push_back({static_cast<uint64_t>(std::numeric_limits<int>::max()), 1, false, true});
+    CHECK(shiftInputs(inputs, std::numeric_limits<int>::max()) == 2);
+    CHECK(inputs.back().frame == static_cast<uint64_t>(std::numeric_limits<int>::max()));
+    CHECK(shiftInputs(inputs, std::numeric_limits<int>::min()) == 3);
+    CHECK(inputs[0].frame == 1 && inputs.back().frame == 1);
+    fixes = {fix(0), fix(std::numeric_limits<int>::max())};
+    CHECK(shiftFixes(fixes, 1) == 1);
+    CHECK(fixes.back().frame == std::numeric_limits<int>::max());
+}
+
 static void testGraceFrames() {
-    CHECK(graceFrames(240) == 720);
-    CHECK(graceFrames(60) == 180);
-    CHECK(graceFrames(0) == 720);
-    CHECK(graceFrames(std::numeric_limits<double>::quiet_NaN()) == 720);
+    CHECK(graceFrames(240) == 7200);
+    CHECK(graceFrames(60) == 1800);
+    CHECK(graceFrames(0) == 7200);
+    CHECK(graceFrames(std::numeric_limits<double>::quiet_NaN()) == 7200);
 }
 
 static void testWatchCompletion() {
@@ -186,7 +235,7 @@ static void testWatchConsumedNeedsGrace() {
     for (uint64_t f = 100; f < 150; ++f)
         CHECK(w.observe(f, false, true).signal == Signal::Running);
     auto o = w.observe(150, false, true);
-    CHECK(o.signal == Signal::Reached && o.frame == 150);
+    CHECK(o.signal == Signal::Exhausted && o.frame == 150);
 }
 
 static void testWatchDeathAfterLastInput() {
@@ -206,6 +255,11 @@ static void testWatchRewindTolerance() {
     CHECK(w.observe(101, false, false).signal == Signal::Running);
     CHECK(w.peak() == 101);
     CHECK(w.observe(96, false, false).signal == Signal::Died);
+    w.start(0, 10);
+    auto max = std::numeric_limits<uint64_t>::max();
+    CHECK(w.observe(max - 1, false, true).signal == Signal::Running);
+    CHECK(w.observe(max, false, true).signal == Signal::Running);
+    CHECK(w.observe(max - 10, false, false).signal == Signal::Died);
 }
 
 static void testWatchInactiveIgnores() {
@@ -430,7 +484,7 @@ struct Harness {
             mon.start(&trace, 240.0);
 
         int maxFrame = static_cast<int>(inputs.back().frame) + 720;
-        bool dead = false, completed = false;
+        bool completed = false;
         int stop = 0;
 
         for (int f = 0; f <= maxFrame; ++f) {
@@ -461,7 +515,6 @@ struct Harness {
             }
 
             if (sim::step(s, level, f)) {
-                dead = true;
                 stop = f;
                 break;
             }
@@ -481,10 +534,6 @@ struct Harness {
             o.alignShift = al.shift;
             o.alignAgree = al.agree;
         }
-
-        bool aborted = traced && c.abortOnDivergence && mon.allDead() && mon.observed() >= 10;
-        if (!dead && !aborted)
-            completed = true;
 
         o.reachedEnd = completed;
         if (completed)
@@ -622,6 +671,24 @@ static void testMonitorFindsShift() {
         CHECK(best.valid && best.shift == c && best.alive);
         CHECK(mon.aliveCount() == 1);
     }
+}
+
+static void testMonitorIgnoresRepeatedFrames() {
+    std::vector<FF> fx;
+    for (int r = 0; r < 100; ++r)
+        fx.push_back(fix(r, 1.3f * static_cast<float>(r), 0.f));
+    auto trace = traceFromFixes(fx);
+    AlignmentMonitor mon;
+    mon.start(&trace, 240.0);
+    for (int f = 0; f < 40; ++f) {
+        Sample sample;
+        sample.frame = f;
+        sample.x1 = 1.3f * static_cast<float>(f);
+        mon.observe(sample);
+        mon.observe(sample);
+    }
+    CHECK(mon.observed() == 40);
+    CHECK(mon.best().valid && mon.best().shift == 0);
 }
 
 static void testMonitorDeath() {
@@ -930,6 +997,38 @@ static void testEmptyAndTinyInputs() {
     CHECK(one.decision().verified);
 }
 
+static void testInconclusiveIsNotVerified() {
+    Planner<In>::Options opt;
+    Planner<In> planner({{10, 1, false, true}, {20, 1, false, false}}, opt);
+    Candidate candidate;
+    CHECK(planner.next(candidate));
+    Outcome outcome;
+    outcome.inconclusive = true;
+    outcome.progress = 7220;
+    planner.report(outcome);
+    CHECK(planner.done());
+    CHECK(planner.decision().baselineInconclusive);
+    CHECK(planner.decision().inconclusiveTrials == 1);
+    CHECK(!planner.decision().verified && !planner.decision().changed);
+}
+
+static void testInconclusiveCandidateCount() {
+    Planner<In>::Options options;
+    options.maxTrials = 3;
+    Planner<In> planner({{10, 1, false, true}, {20, 1, false, false}}, options);
+    Candidate candidate;
+    CHECK(planner.next(candidate));
+    planner.report(Outcome{});
+    CHECK(planner.next(candidate));
+    Outcome timeout;
+    timeout.inconclusive = true;
+    planner.report(timeout);
+    while (planner.next(candidate))
+        planner.report(Outcome{});
+    CHECK(planner.decision().inconclusiveTrials == 1);
+    CHECK(!planner.decision().verified);
+}
+
 static void testPlannerIgnoresStrayReport() {
     Planner<In>::Options opt;
     Planner<In> p({{10, 1, false, true}, {20, 1, false, false}}, opt);
@@ -1025,14 +1124,90 @@ static void testPlannerFuzz() {
     }
 }
 
-int main() {
+static void testFixture(char const* path) {
+    std::ifstream file(path);
+    CHECK(file.is_open());
+    if (!file)
+        return;
+
+    std::vector<In> inputs;
+    uint64_t frame;
+    unsigned button, player, down;
+    while (file >> frame >> button >> player >> down) {
+        CHECK(button >= 1 && button <= kMaxButton && player <= 1 && down <= 1);
+        inputs.emplace_back(frame, static_cast<uint8_t>(button), player != 0, down != 0);
+    }
+    CHECK(file.eof());
+    CHECK(!inputs.empty());
+    std::vector<FF> fixes;
+    double fps = 240;
+    auto report = repair(inputs, fixes, fps);
+    CHECK(sorted(inputs));
+    CHECK(report.invalidButtons == 0);
+    auto again = analyze(inputs, fixes, fps);
+    CHECK(again.clean());
+    CHECK(inferFixStyle(inputs, fixes) == FixStyle::None);
+    // Exercise the real input sequence with a deterministic timing oracle.
+    // This checks search decisions, while game physics still needs an in-game run.
+    if (inputs.size() >= 20 && inputs.front().frame >= 4) {
+        size_t victim = inputs.size();
+        for (size_t i = inputs.size() / 2; i + 1 < inputs.size(); ++i) {
+            if (inputs[i].frame > inputs[i - 1].frame + 1 &&
+                inputs[i + 1].frame > inputs[i].frame + 1) {
+                victim = i;
+                break;
+            }
+        }
+        for (bool local : {false, true}) {
+            if (local && victim == inputs.size())
+                continue;
+            auto corrupted = inputs;
+            shiftInputs(corrupted, -3);
+            if (local)
+                ++corrupted[victim].frame;
+
+            Planner<In>::Options options;
+            Planner<In> planner(corrupted, options);
+            Candidate candidate;
+            while (planner.next(candidate)) {
+                auto trial = applyCandidate(corrupted, candidate);
+                Outcome outcome;
+                size_t i = 0;
+                for (; i < inputs.size() && i < trial.size(); ++i) {
+                    if (trial[i].frame != inputs[i].frame ||
+                        trial[i].button != inputs[i].button ||
+                        trial[i].player2 != inputs[i].player2 ||
+                        trial[i].down != inputs[i].down)
+                        break;
+                }
+                outcome.reachedEnd = i == inputs.size() && trial.size() == inputs.size();
+                outcome.progress = i < inputs.size() ? inputs[i].frame : inputs.back().frame;
+                planner.report(outcome);
+            }
+            auto decision = planner.decision();
+            CHECK(decision.verified && decision.inputShift == 3 && decision.fixShift == 0);
+            CHECK(decision.edits.size() == (local ? 1 : 0));
+        }
+    }
+    std::printf("Fixture: %zu inputs, %zu stray releases removed, %zu duplicates removed\n",
+                report.inputs, report.orphanReleases, report.duplicateInputs);
+}
+
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--fixture") {
+        testFixture(argv[2]);
+        return failures == 0 ? 0 : 1;
+    }
+    testReportPages();
     testVersions();
     testCleanMacroUntouched();
     testInputRepairs();
     testStableOrderSameFrame();
     testFrameFixes();
+    testNonFiniteFixData();
     testFramerate();
     testShift();
+    testFrameBounds();
     testGraceFrames();
     testWatchCompletion();
     testWatchConsumedNeedsGrace();
@@ -1047,6 +1222,7 @@ int main() {
     testTraceBasics();
     testTolerance();
     testMonitorFindsShift();
+    testMonitorIgnoresRepeatedFrames();
     testMonitorDeath();
     testMonitorIgnoresSingleGlitch();
     testMonitorDualUsesP2();
@@ -1067,6 +1243,8 @@ int main() {
     testTrialBudget();
     testTracedIsFasterThanBlindSearch();
     testEmptyAndTinyInputs();
+    testInconclusiveIsNotVerified();
+    testInconclusiveCandidateCount();
     testPlannerIgnoresStrayReport();
     testNoGradientStopsEarly();
     testGradientKeepsSearching();

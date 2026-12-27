@@ -6,6 +6,7 @@
 #include "../utils/fs_compat.hpp"
 
 #include "macro_repair.hpp"
+#include "report_pages.hpp"
 #include "../core/macro_conversion.hpp"
 
 #include <memory>
@@ -85,8 +86,23 @@ void notify(std::string const& text, NotificationIcon icon, float seconds = 1.5f
     Notification::create(text, icon, seconds)->show();
 }
 
+
+void showReportPage(std::string const& title, std::shared_ptr<std::vector<std::string>> pages, size_t index) {
+    auto heading = pages->size() == 1 ? title : title + fmt::format(" ({}/{})", index + 1, pages->size());
+    if (index + 1 == pages->size()) {
+        FLAlertLayer::create(nullptr, heading.c_str(), (*pages)[index], "OK", nullptr, 350.f)->show();
+        return;
+    }
+    geode::createQuickPopup(heading, (*pages)[index], "Close", "Next",
+        [title, pages, index](auto, bool next) {
+            if (next)
+                showReportPage(title, pages, index + 1);
+        });
+}
+
 void alertBox(std::string const& title, std::string const& body) {
-    FLAlertLayer::create(nullptr, title.c_str(), body, "OK", nullptr, 370.f, true, 0.f, 0.8f)->show();
+    auto pages = std::make_shared<std::vector<std::string>>(macro_repair::reportPages(body));
+    showReportPage(title, pages, 0);
 }
 
 void applySettings(Session& session) {
@@ -267,6 +283,7 @@ std::string cleanupText(macro_repair::Report const& report) {
     add(report.duplicateInputs, "duplicate inputs removed");
     add(report.orphanReleases, "stray releases removed");
     add(report.invalidButtons, "invalid inputs removed");
+    add(report.invalidFrames, "out-of-range inputs removed");
     add(report.outOfOrderFixes, "frame fixes put back in order");
     add(report.duplicateFixes, "duplicate frame fixes removed");
     add(report.invalidFixes, "broken frame fixes removed");
@@ -309,13 +326,27 @@ bool writeReplay(BotReplay& replay, std::filesystem::path const& path) {
     if (data.empty())
         return false;
 
-    auto temp = path;
-    temp += ".tmp";
-
-    if (geode::utils::file::writeBinary(xdfs::toAsp(temp), data).isErr())
+    std::filesystem::path temp;
+    std::error_code ec;
+    for (int i = 0; i < 1000; ++i) {
+        auto candidate = path;
+        candidate += i == 0 ? ".tmp" : fmt::format(".tmp-{}", i);
+        bool exists = std::filesystem::exists(candidate, ec);
+        if (ec)
+            return false;
+        if (!exists) {
+            temp = std::move(candidate);
+            break;
+        }
+    }
+    if (temp.empty())
         return false;
 
-    std::error_code ec;
+    if (geode::utils::file::writeBinary(xdfs::toAsp(temp), data).isErr()) {
+        std::filesystem::remove(temp, ec);
+        return false;
+    }
+
     std::filesystem::rename(temp, path, ec);
     if (ec) {
         std::filesystem::remove(temp, ec);
@@ -446,6 +477,18 @@ void conclude(bool tested, std::string const& skipReason) {
         return;
     }
 
+    if (decision.baselineInconclusive) {
+        std::string head = "<cy>Timing test inconclusive.</c>\n\nThe level did not finish within "
+                           "30 seconds of the last input. No timing changes were made.";
+        if (hasCleanup) {
+            commit(session, macro_repair::Decision{}, false, head);
+        } else {
+            loadIntoBot(session->original, false);
+            alertBox("Macro Repair", head);
+        }
+        return;
+    }
+
     if (decision.improved) {
         auto text = fmt::format(
             "A partial fix was found. {}\n\nThe replay now follows the recording until frame "
@@ -488,19 +531,19 @@ void conclude(bool tested, std::string const& skipReason) {
     }
 
     std::string where = session->traced
-                            ? fmt::format("The replay and the recording stop matching around frame "
-                                          "<cy>{}</c> in every variant that was tested.",
+                            ? fmt::format("In the baseline, the replay stopped matching the "
+                                          "recording around frame <cy>{}</c>.",
                                           decision.baselineProgress)
-                            : fmt::format("The macro died around frame <cy>{}</c> in every "
-                                          "variant that was tested.",
+                            : fmt::format("The baseline died around frame <cy>{}</c>.",
                                           decision.baselineProgress);
 
     std::string head = fmt::format(
-        "<cr>No timing fix found.</c>\n\n{} Something other than input timing may differ from "
-        "where it was recorded, such as the level version, the accuracy mode, the seed, the TPS "
-        "or Click Between Steps.\n\nTrials run: <cy>{}</c>.\n{}",
+        "<cr>No verified timing fix found.</c>\n\n{} Something other than input timing may differ "
+        "from where it was recorded, such as the level version, the accuracy mode, the seed, "
+        "the TPS or Click Between Steps.\n\nTrials run: <cy>{}</c>. Inconclusive: <cy>{}</c>.\n{}",
         where,
         decision.trials,
+        decision.inconclusiveTrials,
         testNote(*session));
 
     g_declined.insert(pathKey(session->path));
@@ -578,12 +621,13 @@ void startTrial() {
            NotificationIcon::Loading);
 }
 
-void endTrial(bool reachedEnd, int frame) {
+void endTrial(bool reachedEnd, int frame, bool inconclusive = false) {
     auto& session = *g_session;
     session.trialLive = false;
 
     macro_repair::Outcome outcome;
     outcome.reachedEnd = reachedEnd;
+    outcome.inconclusive = inconclusive;
     outcome.traced = session.traced;
 
     uint64_t frames = static_cast<uint64_t>(std::max(frame, 0));
@@ -800,6 +844,12 @@ void onStep(PlayLayer* pl, int frame) {
                                              consumed);
     if (observation.signal == macro_repair::Signal::Running)
         return;
+
+    if (observation.signal == macro_repair::Signal::Exhausted) {
+        log::info("[Macro Repair] trial timed out after the last input at frame {}", observation.frame);
+        endTrial(false, static_cast<int>(observation.frame), true);
+        return;
+    }
 
     endTrial(observation.signal == macro_repair::Signal::Reached,
              static_cast<int>(observation.frame));
