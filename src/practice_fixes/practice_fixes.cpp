@@ -507,6 +507,7 @@ class $modify(FixPlayerObject, PlayerObject) {
     }
 };
 
+#ifndef GEODE_IS_ANDROID
 class $modify(FixUILayer, UILayer) {
     static void onModify(auto& self) {
         (void)self.setHookPriority("UILayer::handleKeypress", -0x500000);
@@ -538,3 +539,4 @@ class $modify(FixUILayer, UILayer) {
         }
     }
 };
+#endif
