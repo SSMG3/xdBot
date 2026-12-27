@@ -7,6 +7,8 @@
 * Macro Repair now compares your replay against the recorded frame fixes, so it can find separate input and frame fix shifts and repair single inputs that are a frame or two off.
 * Hardened Show Trajectory against crashes when a level is closing or the player is dead.
 * Fixed a crash when opening the pause menu if Geode moved the button menu under another node.
+* Fixed text input sizes in the main menu and render settings.
+* Made long Macro Repair messages scrollable so they fit on mobile screens.
 
 # v2.6.1
 * Added Macro Repair. Loading a macro recorded on an older version of xdBot now offers to check and test it for errors and repair them. It cleans up the macro file (out of order, duplicate and stray inputs, broken frame fixes), then replays the macro in the level at high speed to find the frame shift that fixes desync, which can happen on macros recorded before 2.6.0 because 2 delay frames were removed. The original is always kept next to the macro as a .bak file.

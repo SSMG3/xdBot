@@ -86,7 +86,7 @@ void notify(std::string const& text, NotificationIcon icon, float seconds = 1.5f
 }
 
 void alertBox(std::string const& title, std::string const& body) {
-    FLAlertLayer::create(title.c_str(), body, "OK")->show();
+    FLAlertLayer::create(nullptr, title.c_str(), body, "OK", nullptr, 370.f, true, 0.f, 0.8f)->show();
 }
 
 void applySettings(Session& session) {

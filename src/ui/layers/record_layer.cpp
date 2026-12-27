@@ -837,7 +837,7 @@ bool RecordLayer::init() {
     btn->setPosition(ccp(-56, 34));
     menu->addChild(btn);
 
-    widthInput = TextInput::create(60.f, "Width", "chatFont.fnt");
+    widthInput = TextInput::create(cocos2d::CCSize{60.75f, 22.f}, "Width", "chatFont.fnt");
     widthInput->setPosition(ccp(-157, -31));
     widthInput->setFilter("0123456789");
     widthInput->setString(mod->getSavedValue<std::string>("render_width2"));
@@ -845,12 +845,10 @@ bool RecordLayer::init() {
     widthInput->setID("render-input");
     widthInput->setFontScale(0.7f);
     widthInput->getContentLabel()->setOpacity(150);
-    widthInput->setContentWidth(60.75f);
-    widthInput->getBGSprite()->setContentHeight(41.25f);
     widthInput->getBGSprite()->setOpacity(75);
     menu->addChild(widthInput);
 
-    heightInput = TextInput::create(60.f, "Height", "chatFont.fnt");
+    heightInput = TextInput::create(cocos2d::CCSize{60.75f, 22.f}, "Height", "chatFont.fnt");
     heightInput->setPosition(ccp(-72.5, -31));
     heightInput->setFilter("0123456789");
     heightInput->setString(mod->getSavedValue<std::string>("render_height"));
@@ -858,20 +856,16 @@ bool RecordLayer::init() {
     heightInput->setID("render-input");
     heightInput->setFontScale(0.7f);
     heightInput->getContentLabel()->setOpacity(150);
-    heightInput->setContentWidth(60.75f);
-    heightInput->getBGSprite()->setContentHeight(41.25f);
     heightInput->getBGSprite()->setOpacity(75);
     menu->addChild(heightInput);
 
-    bitrateInput = TextInput::create(32.f, "br", "chatFont.fnt");
+    bitrateInput = TextInput::create(cocos2d::CCSize{30.75f, 22.f}, "br", "chatFont.fnt");
     bitrateInput->setPosition(ccp(-185.5, -59));
     bitrateInput->setFilter("0123456789");
     bitrateInput->setString(mod->getSavedValue<std::string>("render_bitrate"));
     bitrateInput->setCallback([this, source = bitrateInput](std::string const&) { this->textChanged(source); });
     bitrateInput->setFontScale(0.7f);
     bitrateInput->getContentLabel()->setOpacity(150);
-    bitrateInput->setContentWidth(30.75f);
-    bitrateInput->getBGSprite()->setContentHeight(41.25f);
     bitrateInput->getBGSprite()->setOpacity(75);
     menu->addChild(bitrateInput);
 
@@ -900,19 +894,17 @@ bool RecordLayer::init() {
     btn->setPosition(ccp(-129.5, -97));
     menu->addChild(btn);
 
-    codecInput = TextInput::create(79.f, "Codec", "chatFont.fnt");
+    codecInput = TextInput::create(cocos2d::CCSize{62.625f, 22.f}, "Codec", "chatFont.fnt");
     codecInput->setPosition(ccp(-60.5, -59));
     codecInput->setString(mod->getSavedValue<std::string>("render_codec"));
     codecInput->setCallback([this, source = codecInput](std::string const&) { this->textChanged(source); });
     codecInput->setFilter("0123456789abcdefghijklmnopqrstuvwxyz-_.\"\\/");
     codecInput->setOverflowMode(geode::TextInput::OverflowMode::Scale);
     codecInput->getContentLabel()->setOpacity(150);
-    codecInput->setContentWidth(62.625f);
-    codecInput->getBGSprite()->setContentHeight(41.25f);
     codecInput->getBGSprite()->setOpacity(75);
     menu->addChild(codecInput);
 
-    fpsInput = TextInput::create(32.f, "FPS", "chatFont.fnt");
+    fpsInput = TextInput::create(cocos2d::CCSize{30.75f, 22.f}, "FPS", "chatFont.fnt");
     fpsInput->setPosition(ccp(-133, -59));
     fpsInput->setFilter("0123456789");
     fpsInput->setString(mod->getSavedValue<std::string>("render_fps"));
@@ -920,8 +912,6 @@ bool RecordLayer::init() {
     fpsInput->setFontScale(0.6);
     fpsInput->setFontScale(0.7f);
     fpsInput->getContentLabel()->setOpacity(150);
-    fpsInput->setContentWidth(30.75f);
-    fpsInput->getBGSprite()->setContentHeight(41.25f);
     fpsInput->getBGSprite()->setOpacity(75);
     menu->addChild(fpsInput);
 
@@ -1087,7 +1077,7 @@ void RecordLayer::loadSetting(const RecordSetting& sett, float yPos) {
     }
 
     if (sett.input == InputType::Speedhack) {
-        speedhackInput = TextInput::create(32.f, "SH", "chatFont.fnt");
+        speedhackInput = TextInput::create(cocos2d::CCSize{35.5f, 22.f}, "SH", "chatFont.fnt");
         speedhackInput->setPosition(ccp(127.5, yPos));
         speedhackInput->setFilter("0123456789.");
         speedhackInput->setString(mod->getSavedValue<std::string>("macro_speedhack"));
@@ -1096,8 +1086,6 @@ void RecordLayer::loadSetting(const RecordSetting& sett, float yPos) {
         speedhackInput->setFontScale(0.6);
         speedhackInput->getContentLabel()->setOpacity(150);
         speedhackInput->setFontScale(0.7f);
-        speedhackInput->setContentWidth(35.5f);
-        speedhackInput->getBGSprite()->setContentHeight(39.f);
         speedhackInput->getBGSprite()->setOpacity(75);
 
         nodes.push_back(static_cast<CCNode *>(speedhackInput));
@@ -1105,7 +1093,7 @@ void RecordLayer::loadSetting(const RecordSetting& sett, float yPos) {
     }
 
     if (sett.input == InputType::Tps) {
-        tpsInput = TextInput::create(32.f, "tps", "chatFont.fnt");
+        tpsInput = TextInput::create(cocos2d::CCSize{35.5f, 22.f}, "tps", "chatFont.fnt");
         tpsInput->setPosition(ccp(133.5, yPos));
         tpsInput->setFilter("0123456789.");
         tpsInput->setString(fmt::format("{:.0f}", Mod::get()->getSavedValue<double>("macro_tps")));
@@ -1114,9 +1102,7 @@ void RecordLayer::loadSetting(const RecordSetting& sett, float yPos) {
         tpsInput->setFontScale(0.6);
         tpsInput->getContentLabel()->setOpacity(150);
         tpsInput->setFontScale(0.7f);
-        tpsInput->setContentWidth(35.5f);
         tpsBg = tpsInput->getBGSprite();
-        tpsBg->setContentHeight(39.f);
         tpsBg->setOpacity(75);
 
         nodes.push_back(static_cast<CCNode *>(tpsInput));
@@ -1124,7 +1110,7 @@ void RecordLayer::loadSetting(const RecordSetting& sett, float yPos) {
     }
 
     if (sett.input == InputType::Seed) {
-        seedInput = TextInput::create(85.f, "Seed", "chatFont.fnt");
+        seedInput = TextInput::create(cocos2d::CCSize{91.625f, 22.f}, "Seed", "chatFont.fnt");
         seedInput->setPosition(ccp(109.5, yPos));
         seedInput->setFilter("0123456789");
         seedInput->setString(mod->getSavedValue<std::string>("macro_seed"));
@@ -1133,8 +1119,6 @@ void RecordLayer::loadSetting(const RecordSetting& sett, float yPos) {
         seedInput->setFontScale(0.6);
         seedInput->getContentLabel()->setOpacity(150);
         seedInput->setFontScale(0.7f);
-        seedInput->setContentWidth(91.625f);
-        seedInput->getBGSprite()->setContentHeight(39.f);
         seedInput->getBGSprite()->setOpacity(75);
 
         nodes.push_back(static_cast<CCNode *>(seedInput));
@@ -1142,7 +1126,7 @@ void RecordLayer::loadSetting(const RecordSetting& sett, float yPos) {
     }
 
     if (sett.input == InputType::Respawn) {
-        respawnInput = TextInput::create(32.f, "sec", "chatFont.fnt");
+        respawnInput = TextInput::create(cocos2d::CCSize{35.5f, 22.f}, "sec", "chatFont.fnt");
         respawnInput->setPosition(ccp(127.5, yPos));
         respawnInput->setFilter("0123456789.");
         respawnInput->setString(
@@ -1153,8 +1137,6 @@ void RecordLayer::loadSetting(const RecordSetting& sett, float yPos) {
         respawnInput->setFontScale(0.6);
         respawnInput->getContentLabel()->setOpacity(150);
         respawnInput->setFontScale(0.7f);
-        respawnInput->setContentWidth(35.5f);
-        respawnInput->getBGSprite()->setContentHeight(39.f);
         respawnInput->getBGSprite()->setOpacity(75);
 
         nodes.push_back(static_cast<CCNode *>(respawnInput));

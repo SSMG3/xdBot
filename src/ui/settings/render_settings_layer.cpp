@@ -106,15 +106,13 @@ bool RenderSettingsLayer::init() {
     lbl->setScale(0.325);
     menu->addChild(lbl);
 
-    argsInput = TextInput::create(170.f, "args", "chatFont.fnt");
+    argsInput = TextInput::create(cocos2d::CCSize{139.f, 22.f}, "args", "chatFont.fnt");
     argsInput->setPosition(ccp(41.5f, 87.25f));
-    argsInput->setContentWidth(139.f);
     argsInput->setString(mod->getSavedValue<std::string>("render_args"));
     argsInput->setCallback([this, source = argsInput](std::string const&) { this->textChanged(source); });
     argsInput->setFilter(" 0123456789abcdefghijklmnopqrstuvwxyz-_:;.\"\\/[](){}+=<>|!*&'%@");
     argsInput->setPlaceholderColor(ccc4(163, 135, 121, 255));
     argsInput->getContentLabel()->setOpacity(150);
-    argsInput->getBGSprite()->setContentHeight(39.f);
 #ifndef GEODE_IS_IOS
     argsInput->getBGSprite()->setOpacity(usingApi ? 40 : 75);
 #else
@@ -133,15 +131,13 @@ bool RenderSettingsLayer::init() {
     lbl->setScale(0.325);
     menu->addChild(lbl);
 
-    audioArgsInput = TextInput::create(165.f, "audio args", "chatFont.fnt");
+    audioArgsInput = TextInput::create(cocos2d::CCSize{142.25f, 22.f}, "audio args", "chatFont.fnt");
     audioArgsInput->setPosition(ccp(41.f, 55.25f));
-    audioArgsInput->setContentWidth(142.25f);
     audioArgsInput->setString(mod->getSavedValue<std::string>("render_audio_args"));
     audioArgsInput->setCallback([this, source = audioArgsInput](std::string const&) { this->textChanged(source); });
     audioArgsInput->setFilter(" 0123456789abcdefghijklmnopqrstuvwxyz-_:;.\"\\/[](){}+=<>|!*&'%@");
     audioArgsInput->setPlaceholderColor(ccc4(163, 135, 121, 255));
     audioArgsInput->getContentLabel()->setOpacity(150);
-    audioArgsInput->getBGSprite()->setContentHeight(39.f);
 #ifndef GEODE_IS_IOS
     audioArgsInput->getBGSprite()->setOpacity(usingApi ? 40 : 75);
 #else
@@ -160,9 +156,8 @@ bool RenderSettingsLayer::init() {
     lbl->setPosition({-105, 24});
     menu->addChild(lbl);
 
-    videoArgsInput = TextInput::create(165.f, "video args", "chatFont.fnt");
+    videoArgsInput = TextInput::create(cocos2d::CCSize{140.25f, 22.f}, "video args", "chatFont.fnt");
     videoArgsInput->setPosition({41.f, 24.25f});
-    videoArgsInput->setContentWidth(140.25f);
 #ifndef GEODE_IS_IOS
     videoArgsInput->setString(mod->getSavedValue<std::string>("render_video_args"));
 #else
@@ -172,7 +167,6 @@ bool RenderSettingsLayer::init() {
     videoArgsInput->setFilter(" 0123456789abcdefghijklmnopqrstuvwxyz-_:;.\"\\/[](){}+=<>|!*&'%@");
     videoArgsInput->setPlaceholderColor(ccc4(163, 135, 121, 255));
     videoArgsInput->getContentLabel()->setOpacity(150);
-    videoArgsInput->getBGSprite()->setContentHeight(39.f);
 #ifndef GEODE_IS_IOS
     videoArgsInput->getBGSprite()->setOpacity(75);
 #else
@@ -187,7 +181,7 @@ bool RenderSettingsLayer::init() {
     lbl->setScale(0.325);
     menu->addChild(lbl);
 
-    secondsInput = TextInput::create(47.f, "sec", "chatFont.fnt");
+    secondsInput = TextInput::create(cocos2d::CCSize{30.75f, 22.f}, "sec", "chatFont.fnt");
     secondsInput->setPosition(ccp(64.5f, -6.25f));
     secondsInput->setString(mod->getSavedValue<std::string>("render_seconds_after"));
     secondsInput->setCallback([this, source = secondsInput](std::string const&) { this->textChanged(source); });
@@ -195,8 +189,6 @@ bool RenderSettingsLayer::init() {
     secondsInput->setMaxCharCount(2);
     secondsInput->setPlaceholderColor(ccc4(163, 135, 121, 255));
     secondsInput->getContentLabel()->setOpacity(150);
-    secondsInput->setContentWidth(30.75f);
-    secondsInput->getBGSprite()->setContentHeight(41.25f);
     secondsInput->getBGSprite()->setOpacity(75);
     menu->addChild(secondsInput);
 
