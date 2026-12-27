@@ -21,6 +21,15 @@ endif()
 
 add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 
+if (TARGET GeodeBindings AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    get_target_property(geode_bindings_sources GeodeBindings SOURCES)
+    foreach(bindings_source IN LISTS geode_bindings_sources)
+        if (bindings_source MATCHES "/inline/(CCLightFlash|EditorUI|ButtonSprite)\\.cpp$")
+            set_property(SOURCE "${bindings_source}" TARGET_DIRECTORY GeodeBindings APPEND PROPERTY COMPILE_OPTIONS -Wno-deprecated-declarations)
+        endif()
+    endforeach()
+endif()
+
 # bindings generate iOS FMOD functions without including the FMOD header
 if (("${CMAKE_SYSTEM_NAME}" STREQUAL "iOS" OR IOS) AND TARGET GeodeBindings)
     target_compile_options(GeodeBindings PRIVATE "SHELL:-include \"$ENV{GEODE_SDK}/loader/include/Geode/fmod/fmod.hpp\"")
