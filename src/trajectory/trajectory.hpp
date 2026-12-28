@@ -130,6 +130,7 @@ public:
 
     TrajectoryNode* m_node = nullptr;
     PlayLayer* m_owner = nullptr;
+    uint64_t m_drawnSignature = 0;
     bool m_closing = false;
 
     struct ObjSnapshot {

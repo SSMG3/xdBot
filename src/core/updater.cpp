@@ -4,6 +4,7 @@
 #include "bot.hpp"
 #include "../trajectory/trajectory.hpp"
 #include "../practice_fixes/practice_fixes.hpp"
+#include "../repair/macro_repair_flow.hpp"
 
 #include <Geode/Prelude.hpp>
 #include <Geode/binding/GameManager.hpp>
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
 
@@ -40,6 +42,10 @@ constexpr std::array<float, 19> safeValues = {
     1.0f / 3,
     1.0f / 2,
 };
+
+// Limits for one rendered frame while Macro Repair is testing.
+constexpr int kRepairMaxSteps = 960;
+constexpr auto kRepairFrameBudget = std::chrono::milliseconds(25);
 
 bool isRendererRecording(Bot const& bot) {
 #ifdef GEODE_IS_IOS
@@ -96,7 +102,7 @@ float speedhackFor(Bot& bot) {
         return 1.f;
     }
 
-    float speedhack = geode::utils::numFromString<float>(speedhackValue).unwrap();
+    float speedhack = geode::utils::numFromString<float>(speedhackValue).unwrapOr(1.f);
     float decimals = speedhack - static_cast<int>(speedhack);
 
     float closest = safeValues[0];
@@ -183,6 +189,22 @@ void BotUpdater::runScheduler(float dt, SchedulerUpdate const& update) {
     }
 
     double physicsDt = 1.0 / static_cast<double>(Bot::getTPS());
+
+    if (macro_repair_flow::isTesting()) {
+        ShowTrajectory::clearTrajectory();
+        resetStepState();
+
+        auto deadline = std::chrono::steady_clock::now() + kRepairFrameBudget;
+        updating = true;
+        for (int i = 0; i < kRepairMaxSteps && macro_repair_flow::isTesting(); ++i) {
+            update(static_cast<float>(physicsDt));
+            if (std::chrono::steady_clock::now() >= deadline)
+                break;
+        }
+        updating = false;
+        return;
+    }
+
     double timeWarp = std::min(static_cast<double>(pl->m_gameState.m_timeWarp), 1.0);
     double timestep = physicsDt * timeWarp;
     if (timestep <= 0.0)

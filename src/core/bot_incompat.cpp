@@ -101,6 +101,9 @@ void appendPrismIncompat(std::vector<std::string>& settingsToDisable) {
         return;
 
     auto json = mod->getSavedValue<matjson::Value>("values");
+    if (!json.isArray())
+        return;
+
     for (auto const& obj : json.asArray().unwrap()) {
         if (obj["name"].asString().unwrapOrDefault() != "TPS Bypass")
             continue;
@@ -112,17 +115,18 @@ void appendPrismIncompat(std::vector<std::string>& settingsToDisable) {
 }
 
 void appendGDHIncompat(std::vector<std::string>& settingsToDisable) {
-#ifdef GEODE_IS_WINDOWS
-    constexpr auto gdhId = "tobyadd.gdh";
-    constexpr auto key = "tps_enabled";
-#else
-    constexpr auto gdhId = "tobyadd.gdh_mobile";
-    constexpr auto key = "fps_value";
+    auto* mod = Loader::get()->getLoadedMod("tobyadd.gdh");
+    bool legacyMobile = false;
+#ifndef GEODE_IS_WINDOWS
+    if (!mod) {
+        mod = Loader::get()->getLoadedMod("tobyadd.gdh_mobile");
+        legacyMobile = true;
+    }
 #endif
-
-    auto* mod = Loader::get()->getLoadedMod(gdhId);
     if (!mod)
         return;
+
+    auto key = legacyMobile ? "fps_value" : "tps_enabled";
 
     auto configPath = mod->getSaveDir() / "config.json";
     if (!std::filesystem::exists(xdfs::toStd(configPath)))
@@ -136,14 +140,10 @@ void appendGDHIncompat(std::vector<std::string>& settingsToDisable) {
     if (!jsonData.contains(key))
         return;
 
-#ifdef GEODE_IS_WINDOWS
-    if (jsonData[key].asBool())
+    bool active = legacyMobile ? jsonData[key].asDouble().unwrapOr(240.0) != 240.0
+                               : jsonData[key].asBool().unwrapOr(false);
+    if (active)
         settingsToDisable.push_back("<cr>TPS Bypass (GDH)</c>");
-#else
-    auto fpsValue = jsonData[key].asDouble();
-    if (fpsValue.isOk() && fpsValue.unwrap() != 240)
-        settingsToDisable.push_back("<cr>TPS Bypass (GDH)</c>");
-#endif
 }
 
 void appendConfiguredModIncompats(std::vector<std::string>& modsToDisable,

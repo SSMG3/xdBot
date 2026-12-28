@@ -213,7 +213,8 @@ class $modify(BGLHook, GJBaseGameLayer) {
 
         int frame = Bot::getCurrentFrame();
 
-        if (bot.replay.xdBotMacro && bot.restart && !m_levelEndAnimationStarted) {
+        if (bot.replay.xdBotMacro && bot.restart &&
+            (!m_levelEndAnimationStarted || macro_repair_flow::isTesting())) {
             if ((m_isPlatformer && bot.state != state::none))
                 return pl->resetLevelFromStart();
             else

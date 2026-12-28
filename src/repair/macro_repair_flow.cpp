@@ -12,29 +12,31 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+
+#include <Geode/modify/PlayLayer.hpp>
 
 using namespace geode::prelude;
 
 namespace macro_repair_flow {
 namespace {
 
-constexpr char const* kTestSpeed = "6.0";
 constexpr uint64_t kMinObservedBeforeAbort = 10;
 
 enum class Phase { Waiting, Running };
 
 struct SavedSettings {
-    bool lockDelta = false;
-    bool lockDeltaFast = false;
-    bool lockDeltaRealTime = false;
-    bool lockDeltaUseVisualUpdates = false;
     bool speedhackEnabled = false;
     bool stopPlaying = false;
     bool frameFixes = false;
     bool inputFixes = false;
     int frameOffset = 0;
-    std::string speed;
+};
+
+struct Resume {
+    uint64_t inputHash = 0;
+    macro_repair::Candidate candidate;
 };
 
 struct Session {
@@ -56,12 +58,14 @@ struct Session {
     bool finishing = false;
     bool settingsApplied = false;
     uint64_t lastInputFrame = 0;
-    std::vector<std::string> trialLog;
     SavedSettings saved;
+    geode::Ref<Notification> status;
 };
 
 std::optional<Session> g_session;
 std::unordered_set<std::string> g_declined;
+// Best result of a stopped check, so that checking the same macro again continues from it.
+std::unordered_map<std::string, Resume> g_resume;
 
 void begin(std::filesystem::path const& path);
 void startTrial();
@@ -86,6 +90,31 @@ void notify(std::string const& text, NotificationIcon icon, float seconds = 1.5f
     Notification::create(text, icon, seconds)->show();
 }
 
+uint64_t percentOf(uint64_t frame, uint64_t total) {
+    return total == 0 ? 0 : std::min<uint64_t>(100, frame * 100 / total);
+}
+
+void showStatus(Session& session) {
+    auto text = fmt::format("Macro Repair: test {} ({}), best {}%",
+                            session.planner->trials() + 1,
+                            session.planner->stageName(),
+                            percentOf(session.planner->bestProgress(), session.lastInputFrame));
+
+    if (session.status) {
+        session.status->setString(text);
+        return;
+    }
+
+    // Stays up until the check ends. A new one per test would pile up in the queue.
+    session.status = Notification::create(text, NotificationIcon::Loading, 0.f);
+    session.status->show();
+}
+
+void hideStatus(Session& session) {
+    if (session.status)
+        session.status->cancel();
+    session.status = nullptr;
+}
 
 void showReportPage(std::string const& title, std::shared_ptr<std::vector<std::string>> pages, size_t index) {
     auto heading = pages->size() == 1 ? title : title + fmt::format(" ({}/{})", index + 1, pages->size());
@@ -108,26 +137,18 @@ void alertBox(std::string const& title, std::string const& body) {
 void applySettings(Session& session) {
     auto& bot = Bot::get();
 
-    session.saved.lockDelta = bot.lockDelta;
-    session.saved.lockDeltaFast = bot.lockDeltaFast;
-    session.saved.lockDeltaRealTime = bot.lockDeltaRealTime;
-    session.saved.lockDeltaUseVisualUpdates = bot.lockDeltaUseVisualUpdates;
     session.saved.speedhackEnabled = bot.speedhackEnabled;
     session.saved.stopPlaying = bot.stopPlaying;
     session.saved.frameFixes = bot.frameFixes;
     session.saved.inputFixes = bot.inputFixes;
     session.saved.frameOffset = bot.frameOffset;
-    session.saved.speed = bot.mod->getSavedValue<std::string>("macro_speedhack");
 
-    bot.lockDelta = true;
-    bot.lockDeltaFast = false;
-    bot.lockDeltaRealTime = true;
-    bot.lockDeltaUseVisualUpdates = false;
-    bot.speedhackEnabled = true;
+    // The scheduler hook fast forwards the tests itself.
+    bot.speedhackEnabled = false;
     bot.stopPlaying = false;
     bot.frameOffset = 0;
-    bot.mod->setSavedValue<std::string>("macro_speedhack", kTestSpeed);
     bot.updater.resetStepState();
+    Bot::updatePitch(1.f);
 
     session.settingsApplied = true;
 }
@@ -143,20 +164,12 @@ void restoreSettings(Session& session) {
         return;
 
     auto& bot = Bot::get();
-    bot.lockDelta = session.saved.lockDelta;
-    bot.lockDeltaFast = session.saved.lockDeltaFast;
-    bot.lockDeltaRealTime = session.saved.lockDeltaRealTime;
-    bot.lockDeltaUseVisualUpdates = session.saved.lockDeltaUseVisualUpdates;
     bot.speedhackEnabled = session.saved.speedhackEnabled;
     bot.stopPlaying = session.saved.stopPlaying;
     bot.frameFixes = session.saved.frameFixes;
     bot.inputFixes = session.saved.inputFixes;
     bot.frameOffset = session.saved.frameOffset;
-    bot.mod->setSavedValue<std::string>("macro_speedhack", session.saved.speed);
     bot.updater.resetStepState();
-
-    if (!bot.speedhackEnabled)
-        Bot::updatePitch(1.f);
 
     session.settingsApplied = false;
 }
@@ -186,10 +199,14 @@ std::string testNote(Session const& session) {
 }
 
 std::string describeCandidate(macro_repair::Candidate const& c) {
-    return fmt::format("inputs {:+}, fixes {:+}, {} nudges, fixes {}",
+    std::string edits;
+    for (auto const& edit : c.edits)
+        edits += fmt::format(" {}{}{:+}", edit.index, edit.tail ? "+" : ":", edit.delta);
+
+    return fmt::format("inputs {:+}, fixes {:+}, edits [{}], fixes {}",
                        c.inputShift,
                        c.fixShift,
-                       c.edits.size(),
+                       edits.empty() ? edits : edits.substr(1),
                        c.withFixes ? "on" : "off");
 }
 
@@ -205,11 +222,22 @@ std::string describeChange(macro_repair::Decision const& d, bool traced) {
         out += fmt::format("Every frame fix was moved by <cy>{:+}</c> frames.", d.fixShift);
     }
 
-    if (!d.edits.empty()) {
+    auto tails = static_cast<size_t>(std::count_if(
+        d.edits.begin(), d.edits.end(), [](macro_repair::Edit const& edit) { return edit.tail; }));
+    auto nudges = d.edits.size() - tails;
+
+    if (nudges > 0) {
         if (!out.empty())
             out += " ";
-        out += fmt::format("<cy>{}</c> individual input(s) were nudged by a frame or two.",
-                           d.edits.size());
+        out += fmt::format("Single inputs were nudged by a few frames (<cy>{}</c>).", nudges);
+    }
+
+    if (tails > 0) {
+        if (!out.empty())
+            out += " ";
+        out += fmt::format("The timing of everything after certain points was shifted "
+                           "(<cy>{}</c>).",
+                           tails);
     }
 
     return out;
@@ -370,6 +398,10 @@ BotReplay buildFinal(Session const& session, macro_repair::Decision const& decis
     out.inputs = macro_repair::applyCandidate(session.base.inputs, candidate);
     out.frameFixes = macro_repair::applyFixShift(session.base.frameFixes, candidate);
 
+    // Unfinished repairs keep the checkpoint releases, which the next search starts from.
+    if (stamp)
+        macro_repair::dropStrayReleases(out.inputs);
+
     if (!out.inputs.empty() && out.framerate > 0.f)
         out.duration = static_cast<float>(out.inputs.back().frame) / out.framerate;
 
@@ -384,6 +416,7 @@ void commit(std::shared_ptr<Session> session,
             bool stamp,
             std::string headline) {
     auto repaired = buildFinal(*session, decision, stamp);
+    session->report.orphanReleases = session->base.inputs.size() - repaired.inputs.size();
 
     auto backup = makeBackup(session->path, session->version.text);
     if (!backup) {
@@ -404,6 +437,7 @@ void commit(std::shared_ptr<Session> session,
     }
 
     loadIntoBot(repaired, true);
+    g_resume.erase(pathKey(session->path));
 
     std::string body = headline;
     auto cleanup = cleanupText(session->report);
@@ -416,13 +450,29 @@ void commit(std::shared_ptr<Session> session,
     alertBox("Macro Repair", body);
 }
 
+// Stops the test playback and leaves the level paused at the start.
+void endPlayback() {
+    if (Bot::get().state == state::playing)
+        Bot::togglePlaying();
+
+    if (auto* pl = PlayLayer::get()) {
+        pl->m_isPlatformer ? pl->resetLevelFromStart() : pl->resetLevel();
+        pl->pauseGame(false);
+    }
+}
+
 void conclude(bool tested, std::string const& skipReason) {
     if (!g_session)
         return;
 
     auto session = std::make_shared<Session>(std::move(*g_session));
     g_session.reset();
+    hideStatus(*session);
+
+    bool played = session->settingsApplied;
     restoreSettings(*session);
+    if (played)
+        endPlayback();
 
     macro_repair::Decision decision;
     if (tested && session->planner)
@@ -491,12 +541,15 @@ void conclude(bool tested, std::string const& skipReason) {
 
     if (decision.improved) {
         auto text = fmt::format(
-            "A partial fix was found. {}\n\nThe replay now follows the recording until frame "
-            "<cy>{}</c> instead of frame <cy>{}</c>, but the macro still does not play "
-            "through.\n\n{}\n\nApply this and save?",
+            "A partial fix was found. {}\n\nThe replay now gets to frame <cy>{}</c> (<cy>{}%</c> of "
+            "the macro) instead of frame <cy>{}</c> (<cy>{}%</c>), but does not play through "
+            "yet.\n\n{}\n\nApply this and save? Loading the saved macro again continues from "
+            "there.",
             describeChange(decision, session->traced),
             decision.finalProgress,
+            percentOf(decision.finalProgress, session->lastInputFrame),
             decision.baselineProgress,
+            percentOf(decision.baselineProgress, session->lastInputFrame),
             testNote(*session));
 
         geode::createQuickPopup(
@@ -589,6 +642,7 @@ void startTrial() {
     BotReplay replay = session.base;
     replay.inputs = macro_repair::applyCandidate(session.base.inputs, candidate);
     replay.frameFixes = macro_repair::applyFixShift(session.base.frameFixes, candidate);
+    macro_repair::dropStrayReleases(replay.inputs);
     replay.canChangeFPS = false;
     replay.xdBotMacro = true;
 
@@ -614,11 +668,7 @@ void startTrial() {
     bot.restart = true;
     session.trialLive = true;
     Bot::updateMacroTPS();
-
-    notify(fmt::format("Macro Repair: test {} ({})",
-                       session.planner->trials() + 1,
-                       session.planner->stageName()),
-           NotificationIcon::Loading);
+    showStatus(session);
 }
 
 void endTrial(bool reachedEnd, int frame, bool inconclusive = false) {
@@ -693,7 +743,7 @@ void begin(std::filesystem::path const& path) {
 
     double framerate = session.base.framerate;
     session.report =
-        macro_repair::repair(session.base.inputs, session.base.frameFixes, framerate);
+        macro_repair::repair(session.base.inputs, session.base.frameFixes, framerate, true);
     session.base.framerate = static_cast<float>(framerate);
 
     if (session.base.inputs.empty()) {
@@ -713,7 +763,15 @@ void begin(std::filesystem::path const& path) {
     options.traced = session.traced;
     options.hasFixes = session.style != macro_repair::FixStyle::None;
     options.framerate = framerate;
-    session.planner.emplace(session.base.inputs, options);
+    options.boundaries = session.report.strayReleaseFrames;
+
+    auto resume = g_resume.find(pathKey(path));
+    if (resume != g_resume.end() &&
+        resume->second.inputHash == macro_repair::inputHash(session.base.inputs))
+        options.resume = resume->second.candidate;
+
+    session.planner.emplace(session.base.inputs, std::move(options));
+    session.lastInputFrame = session.base.inputs.back().frame;
 
     log::info("[Macro Repair] {} inputs, {} frame fixes ({}, {}), recorded on xdBot {}, {} "
               "problems found",
@@ -770,6 +828,9 @@ void offer(std::filesystem::path const& path, BotReplay const& replay) {
         "them?",
         version.text);
 
+    if (g_resume.contains(key))
+        text += " The last check was stopped early and will continue from its best result.";
+
     geode::createQuickPopup("Older Macro Detected",
                             text,
                             "Not Now",
@@ -795,6 +856,19 @@ bool interceptDeath() {
     if (session.trialLive && !Bot::get().restart) {
         session.watch = macro_repair::TrialWatch();
         endTrial(false, Bot::getCurrentFrame());
+    }
+
+    return true;
+}
+
+bool interceptCompletion() {
+    if (!isTesting())
+        return false;
+
+    auto& session = *g_session;
+    if (session.trialLive && !Bot::get().restart) {
+        session.watch = macro_repair::TrialWatch();
+        endTrial(true, Bot::getCurrentFrame());
     }
 
     return true;
@@ -869,7 +943,7 @@ void tick(PlayLayer* pl) {
         return;
     }
 
-    if (!session.finishing && Bot::get().state != state::playing)
+    if (!session.finishing && (Bot::get().state != state::playing || pl->m_isPracticeMode))
         cancelTest();
 }
 
@@ -879,9 +953,56 @@ void cancelTest() {
 
     auto session = std::move(*g_session);
     g_session.reset();
+    hideStatus(session);
     restoreSettings(session);
-    loadIntoBot(session.original, false);
-    notify("Macro repair test cancelled", NotificationIcon::Warning, 2.f);
+
+    bool keep = session.planner && session.planner->hasImproved();
+    if (keep) {
+        g_resume[pathKey(session.path)] = {macro_repair::inputHash(session.base.inputs),
+                                           session.planner->bestCandidate()};
+    }
+
+    loadIntoBot(session.original, session.trialLive);
+    notify(keep ? "Macro repair stopped. Load the macro again to continue"
+                : "Macro repair test cancelled",
+           NotificationIcon::Warning,
+           2.f);
 }
 
 }
+
+// A test must never reach the game's own death or completion handling: a death would end
+// the attempt, and a finished level would be saved to the player's stats.
+class $modify(MacroRepairPlayLayer, PlayLayer) {
+    static void onModify(auto& self) {
+        for (auto name : {"PlayLayer::destroyPlayer",
+                          "PlayLayer::levelComplete",
+                          "PlayLayer::playEndAnimationToPos",
+                          "PlayLayer::playPlatformerEndAnimationToPos"})
+            (void)self.setHookPriorityPre(name, geode::Priority::VeryEarlyPre);
+    }
+
+    void destroyPlayer(PlayerObject* player, GameObject* object) {
+        // The anticheat spike has to reach the game.
+        if (object != m_anticheatSpike && (player == m_player1 || player == m_player2) &&
+            macro_repair_flow::interceptDeath())
+            return;
+
+        PlayLayer::destroyPlayer(player, object);
+    }
+
+    void levelComplete() {
+        if (!macro_repair_flow::interceptCompletion())
+            PlayLayer::levelComplete();
+    }
+
+    void playEndAnimationToPos(CCPoint position) {
+        if (!macro_repair_flow::interceptCompletion())
+            PlayLayer::playEndAnimationToPos(position);
+    }
+
+    void playPlatformerEndAnimationToPos(CCPoint position, bool instant) {
+        if (!macro_repair_flow::interceptCompletion())
+            PlayLayer::playPlatformerEndAnimationToPos(position, instant);
+    }
+};

@@ -1,6 +1,5 @@
 #include "../core/bot.hpp"
 #include "../practice_fixes/practice_fixes.hpp"
-#include "../repair/macro_repair_flow.hpp"
 #include "../ui/layers/record_layer.hpp"
 
 #include <unordered_set>
@@ -55,6 +54,10 @@ class $modify(PlayLayer) {
         if (!bot.autosaveIntervalEnabled)
             return;
 
+        // An empty or zero interval would otherwise save on every frame.
+        if (bot.state != state::recording || bot.autosaveInterval <= 0)
+            return;
+
         if (bot.autosaveCheck <
             bot.autosaveInterval) {
 
@@ -87,9 +90,6 @@ class $modify(PlayLayer) {
                 object
             );
         }
-
-        if (macro_repair_flow::interceptDeath())
-            return;
 
         if (!m_fields->slopeFix)
             m_fields->slopeFix = object;

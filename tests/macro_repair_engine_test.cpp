@@ -1124,6 +1124,172 @@ static void testPlannerFuzz() {
     }
 }
 
+// Stands in for the game: the level is passed only when every real input is on the frame in `truth`.
+static Outcome matchOracle(std::vector<In> trial, std::vector<In> const& truth) {
+    dropStrayReleases(trial);
+    size_t i = 0;
+    while (i < truth.size() && i < trial.size() && trial[i].frame == truth[i].frame &&
+           trial[i].down == truth[i].down)
+        ++i;
+
+    Outcome o;
+    o.reachedEnd = i == truth.size() && trial.size() == truth.size();
+    if (i < truth.size() && i < trial.size())
+        o.progress = std::min(truth[i].frame, trial[i].frame);
+    else
+        o.progress = truth.back().frame;
+    return o;
+}
+
+static Decision drive(Planner<In>& planner,
+                      std::vector<In> const& base,
+                      std::vector<In> const& truth,
+                      int limit = 100000) {
+    Candidate c;
+    for (int i = 0; i < limit && planner.next(c); ++i)
+        planner.report(matchOracle(applyCandidate(base, c), truth));
+    return planner.decision();
+}
+
+// A practice style recording: a stray release wherever a checkpoint was loaded.
+static std::vector<In> practiceMacro(int presses, int perCheckpoint) {
+    std::vector<In> out;
+    uint64_t frame = 20;
+    for (int i = 0; i < presses; ++i) {
+        if (i > 0 && i % perCheckpoint == 0)
+            out.emplace_back(frame - 10, 1, false, false);
+        out.emplace_back(frame, 1, false, true);
+        out.emplace_back(frame + 6, 1, false, false);
+        frame += 40;
+    }
+    return out;
+}
+
+static void shiftFrom(std::vector<In>& inputs, uint64_t frame, int delta) {
+    for (auto& input : inputs) {
+        if (input.frame >= frame)
+            input.frame += static_cast<uint64_t>(static_cast<int64_t>(delta));
+    }
+}
+
+static void testStrayReleases() {
+    auto macro = practiceMacro(12, 4);
+    auto kept = macro;
+    Report report;
+    repairInputs(kept, report, true);
+    CHECK(kept.size() == macro.size());
+    CHECK(report.orphanReleases == 0 && report.clean());
+    CHECK(report.strayReleaseFrames.size() == 2);
+
+    auto dropped = macro;
+    CHECK(dropStrayReleases(dropped) == 2);
+    CHECK(dropped.size() == macro.size() - 2);
+}
+
+static void testInputHash() {
+    auto a = practiceMacro(4, 2);
+    auto b = a;
+    CHECK(inputHash(a) == inputHash(b));
+    ++b.back().frame;
+    CHECK(inputHash(a) != inputHash(b));
+}
+
+static void testTailEdits() {
+    std::vector<In> base = {{10, 1, false, true}, {20, 1, false, false}, {30, 1, false, true}};
+    Candidate c;
+    c.edits = {{1, 2, true}};
+    auto out = applyCandidate(base, c);
+    CHECK(out[0].frame == 10 && out[1].frame == 22 && out[2].frame == 32);
+
+    c.edits = {{1, 2, true}, {2, -1, false}};
+    out = applyCandidate(base, c);
+    CHECK(out[1].frame == 22 && out[2].frame == 31);
+}
+
+static void testRepairsOffsetsAfterCheckpoints() {
+    auto recorded = practiceMacro(120, 10);
+    Report report;
+    repairInputs(recorded, report, true);
+    CHECK(report.strayReleaseFrames.size() == 11);
+
+    auto truth = recorded;
+    shiftFrom(truth, report.strayReleaseFrames[2], 1);
+    shiftFrom(truth, report.strayReleaseFrames[5], -1);
+    shiftFrom(truth, report.strayReleaseFrames[8], 2);
+    dropStrayReleases(truth);
+
+    Planner<In>::Options options;
+    options.boundaries = report.strayReleaseFrames;
+    Planner<In> planner(recorded, options);
+    auto decision = drive(planner, recorded, truth);
+    CHECK(decision.verified);
+    CHECK(decision.trials < 150);
+}
+
+static void testRepairsNarrowWindows() {
+    auto recorded = practiceMacro(80, 100);
+    auto truth = recorded;
+    for (size_t i : {size_t(20), size_t(58), size_t(97), size_t(140)})
+        truth[i].frame += i % 2 ? 1 : -2;
+
+    Planner<In> planner(recorded, {});
+    auto decision = drive(planner, recorded, truth);
+    CHECK(decision.verified);
+    CHECK(decision.edits.size() == 4);
+}
+
+static void testResume() {
+    auto recorded = practiceMacro(60, 100);
+    auto truth = recorded;
+    truth[30].frame += 1;
+    truth[80].frame -= 1;
+
+    Planner<In> first(recorded, {});
+    Candidate c;
+    for (int i = 0; i < 200 && !first.done() && !first.hasImproved(); ++i) {
+        CHECK(first.next(c));
+        first.report(matchOracle(applyCandidate(recorded, c), truth));
+    }
+    CHECK(!first.done());
+    CHECK(first.hasImproved());
+
+    Planner<In>::Options options;
+    options.resume = first.bestCandidate();
+    Planner<In> second(recorded, options);
+    CHECK(second.next(c));
+    second.report(matchOracle(applyCandidate(recorded, c), truth));
+    CHECK(second.next(c));
+    CHECK(second.stageName() == "resume");
+    second.report(matchOracle(applyCandidate(recorded, c), truth));
+    CHECK(second.bestProgress() >= first.bestProgress());
+    auto decision = drive(second, recorded, truth);
+    CHECK(decision.verified);
+}
+
+// Offsets the real macro after some of its checkpoint releases and expects the search to undo it.
+static void testFixtureCheckpoints(std::vector<In> recorded) {
+    Report report;
+    repairInputs(recorded, report, true);
+    auto const& marks = report.strayReleaseFrames;
+    if (marks.size() < 20)
+        return;
+
+    auto truth = recorded;
+    shiftFrom(truth, marks[marks.size() / 5], 1);
+    shiftFrom(truth, marks[marks.size() / 2], -1);
+    shiftFrom(truth, marks[marks.size() * 4 / 5], 1);
+    dropStrayReleases(truth);
+
+    Planner<In>::Options options;
+    options.boundaries = marks;
+    Planner<In> planner(recorded, options);
+    auto decision = drive(planner, recorded, truth);
+    CHECK(decision.verified);
+    std::printf("Fixture checkpoint offsets: %s after %zu trials\n",
+                decision.verified ? "solved" : "not solved",
+                decision.trials);
+}
+
 static void testFixture(char const* path) {
     std::ifstream file(path);
     CHECK(file.is_open());
@@ -1141,9 +1307,11 @@ static void testFixture(char const* path) {
     CHECK(!inputs.empty());
     std::vector<FF> fixes;
     double fps = 240;
+    auto recorded = inputs;
     auto report = repair(inputs, fixes, fps);
     CHECK(sorted(inputs));
     CHECK(report.invalidButtons == 0);
+    testFixtureCheckpoints(recorded);
     auto again = analyze(inputs, fixes, fps);
     CHECK(again.clean());
     CHECK(inferFixStyle(inputs, fixes) == FixStyle::None);
@@ -1248,6 +1416,12 @@ int main(int argc, char** argv) {
     testPlannerIgnoresStrayReport();
     testNoGradientStopsEarly();
     testGradientKeepsSearching();
+    testStrayReleases();
+    testInputHash();
+    testTailEdits();
+    testRepairsOffsetsAfterCheckpoints();
+    testRepairsNarrowWindows();
+    testResume();
     if (failures == 0) std::printf("ALL ENGINE TESTS PASSED\n");
     else std::printf("%d FAILURES\n", failures);
     return failures == 0 ? 0 : 1;

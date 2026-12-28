@@ -13,6 +13,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 
+#include <Geode/binding/CheckpointObject.hpp>
 #include <Geode/binding/GameToolbox.hpp>
 #include <Geode/binding/DashRingObject.hpp>
 #include <Geode/binding/ForceBlockGameObject.hpp>
@@ -93,6 +94,11 @@ uint64_t trajectoryRefreshSignature(Bot const& bot, PlayLayer* pl) {
 
     auto& t = trajectory();
     mix(reinterpret_cast<uintptr_t>(pl));
+    mix(static_cast<uint64_t>(bot.state));
+    mix(static_cast<uint64_t>(bot.currentAction));
+    mix(static_cast<uint64_t>(bot.replay.inputs.size()));
+    mixFloat(t.width);
+    mixFloat(pl->m_gameState.m_cameraZoom);
     mix(static_cast<uint64_t>(pl->m_gameState.m_currentProgress));
     mixFloat(pl->m_gameState.m_timeWarp);
     mixBool(pl->m_gameState.m_isDualMode);
@@ -111,8 +117,6 @@ uint64_t trajectoryRefreshSignature(Bot const& bot, PlayLayer* pl) {
     mixPlayer(pl->m_player2);
     return signature;
 }
-
-int64_t g_lastTrajectoryRefreshMs = 0;
 
 bool shouldLogSlowTrajectory(int64_t totalMs) {
     return totalMs >= 50;
@@ -183,7 +187,9 @@ void applyReplayInputsForPrediction(
 struct LayerStateGuard {
     PlayLayer* pl = nullptr;
     GJGameState gameState;
-    EffectManagerState effectState;
+    // GD on Android does not export the EffectManagerState constructor, so the game
+    // has to build it as part of a CheckpointObject.
+    geode::Ref<CheckpointObject> effectHolder;
     std::vector<SavedObjectStateRef> dynamicObjects;
     std::vector<SavedActiveObjectState> activeObjects;
     std::vector<SavedSpecialObjectState> specialObjects;
@@ -192,7 +198,6 @@ struct LayerStateGuard {
     std::vector<GameObject*> calcNonEffectObjects;
     int calcNonEffectObjectsSize = 0;
     uint64_t randomSeed = 0;
-    bool hasEffectState = false;
     bool hasPersistentItems = false;
     int solidCount = 0;
     int hazardCount = 0;
@@ -211,15 +216,16 @@ struct LayerStateGuard {
         calcNonEffectObjectsSize = pl->m_calcNonEffectObjectsSize;
         randomSeed = GameToolbox::getfast_srand();
         if (pl->m_effectManager) {
-            pl->m_effectManager->saveToState(effectState);
+            effectHolder = CheckpointObject::create();
+            if (effectHolder)
+                pl->m_effectManager->saveToState(effectHolder->m_effectManagerState);
             persistentItemMap = pl->m_effectManager->m_persistentItemCountMap;
-            hasEffectState = true;
             hasPersistentItems = true;
         }
     }
 
-    ~LayerStateGuard() {
-        restore();
+    bool isValid() const {
+        return pl && (!pl->m_effectManager || effectHolder);
     }
 
     void restore() {
@@ -236,8 +242,8 @@ struct LayerStateGuard {
         pl->m_calcNonEffectObjects = calcNonEffectObjects;
         pl->m_calcNonEffectObjectsSize = calcNonEffectObjectsSize;
         GameToolbox::fast_srand(randomSeed);
-        if (pl->m_effectManager && hasEffectState)
-            pl->m_effectManager->loadFromState(effectState);
+        if (pl->m_effectManager && effectHolder)
+            pl->m_effectManager->loadFromState(effectHolder->m_effectManagerState);
         if (pl->m_effectManager && hasPersistentItems)
             pl->m_effectManager->m_persistentItemCountMap = persistentItemMap;
     }
@@ -1511,6 +1517,7 @@ void drawStoredHitbox(ShowTrajectory::PredictionResult const& prediction, cocos2
 
 ShowTrajectory::BranchResult runPredictionBranch(
     PlayLayer* pl,
+    LayerStateGuard& state,
     bool primaryPlayer,
     int mode,
     bool simulateBothPlayers,
@@ -1528,8 +1535,6 @@ ShowTrajectory::BranchResult runPredictionBranch(
     PlayerObject* otherSourcePlayer = primaryPlayer ? pl->m_player2 : pl->m_player1;
     if (!predictionPlayer || !sourcePlayer)
         return branch;
-
-    LayerStateGuard state(pl);
 
     resetFakePlayerFrom(sourcePlayer, predictionPlayer);
     if (simulateBothPlayers && otherPredictionPlayer && otherSourcePlayer)
@@ -1618,29 +1623,31 @@ ShowTrajectory::BranchResult runPredictionBranch(
     if (otherPredictionPlayer)
         ShowTrajectory::hideFakePlayer(otherPredictionPlayer);
 
+    state.restore();
     return branch;
 }
 
 void runPredictionBranchesForPlayer(
     PlayLayer* pl,
+    LayerStateGuard& state,
     bool primaryPlayer,
     bool simulateBothPlayers,
     bool includePlatformerDirections
 ) {
     ShowTrajectory::PredictionConfig config;
-    runPredictionBranch(pl, primaryPlayer, ShowTrajectory::Hold, simulateBothPlayers, config);
-    runPredictionBranch(pl, primaryPlayer, ShowTrajectory::Swift, simulateBothPlayers, config);
-    runPredictionBranch(pl, primaryPlayer, ShowTrajectory::Release, simulateBothPlayers, config);
+    runPredictionBranch(pl, state, primaryPlayer, ShowTrajectory::Hold, simulateBothPlayers, config);
+    runPredictionBranch(pl, state, primaryPlayer, ShowTrajectory::Swift, simulateBothPlayers, config);
+    runPredictionBranch(pl, state, primaryPlayer, ShowTrajectory::Release, simulateBothPlayers, config);
 
     if (!includePlatformerDirections)
         return;
 
-    runPredictionBranch(pl, primaryPlayer, ShowTrajectory::Hold | ShowTrajectory::Left, simulateBothPlayers, config);
-    runPredictionBranch(pl, primaryPlayer, ShowTrajectory::Swift | ShowTrajectory::Left, simulateBothPlayers, config);
-    runPredictionBranch(pl, primaryPlayer, ShowTrajectory::Release | ShowTrajectory::Left, simulateBothPlayers, config);
-    runPredictionBranch(pl, primaryPlayer, ShowTrajectory::Hold | ShowTrajectory::Right, simulateBothPlayers, config);
-    runPredictionBranch(pl, primaryPlayer, ShowTrajectory::Swift | ShowTrajectory::Right, simulateBothPlayers, config);
-    runPredictionBranch(pl, primaryPlayer, ShowTrajectory::Release | ShowTrajectory::Right, simulateBothPlayers, config);
+    runPredictionBranch(pl, state, primaryPlayer, ShowTrajectory::Hold | ShowTrajectory::Left, simulateBothPlayers, config);
+    runPredictionBranch(pl, state, primaryPlayer, ShowTrajectory::Swift | ShowTrajectory::Left, simulateBothPlayers, config);
+    runPredictionBranch(pl, state, primaryPlayer, ShowTrajectory::Release | ShowTrajectory::Left, simulateBothPlayers, config);
+    runPredictionBranch(pl, state, primaryPlayer, ShowTrajectory::Hold | ShowTrajectory::Right, simulateBothPlayers, config);
+    runPredictionBranch(pl, state, primaryPlayer, ShowTrajectory::Swift | ShowTrajectory::Right, simulateBothPlayers, config);
+    runPredictionBranch(pl, state, primaryPlayer, ShowTrajectory::Release | ShowTrajectory::Right, simulateBothPlayers, config);
 }
 
 std::vector<cocos2d::CCPoint> rectVertices(cocos2d::CCRect rect) {
@@ -1734,8 +1741,9 @@ ShowTrajectory::PredictionResult ShowTrajectory::simulate(
                 node->setVisible(true);
             }
         }
-        auto branch = runPredictionBranch(pl, player1, mode, canSimulateBoth, config);
-        result = branch.prediction;
+        LayerStateGuard state(pl);
+        if (state.isValid())
+            result = runPredictionBranch(pl, state, player1, mode, canSimulateBoth, config).prediction;
     }
 
     hideFakePlayer(t.m_fakePlayer1);
@@ -1771,6 +1779,16 @@ void ShowTrajectory::updateTrajectory(PlayLayer* pl) {
     auto* node = trajectoryNode(false);
     if (!node)
         return;
+
+    // Nothing moves while paused or between frame steps, so keep the drawing that is on screen.
+    uint64_t signature = 0;
+    if (pl->m_isPaused || bot.frameStepper) {
+        signature = trajectoryRefreshSignature(bot, pl);
+        if (node->isVisible() && signature == t.m_drawnSignature)
+            return;
+    }
+    t.m_drawnSignature = signature;
+
     node->clear();
     node->setVisible(true);
     bool platformerBothSides = bot.trajectoryBothSides;
@@ -1780,28 +1798,33 @@ void ShowTrajectory::updateTrajectory(PlayLayer* pl) {
     t.creatingTrajectory = true;
     bot.creatingTrajectory = true;
 
-    if (ensureFakePlayer(pl, true)) {
-        bool simulateBoth = pl->m_gameState.m_isDualMode && !pl->m_levelSettings->m_twoPlayerMode;
-        if (simulateBoth && pl->m_player2)
-            ensureFakePlayer(pl, false);
+    bool twoPlayers = pl->m_player2 && pl->m_gameState.m_isDualMode && pl->m_levelSettings->m_twoPlayerMode;
+    bool simulateBoth = pl->m_gameState.m_isDualMode && !pl->m_levelSettings->m_twoPlayerMode;
+    bool readyP1 = ensureFakePlayer(pl, true) != nullptr;
+    if (simulateBoth && pl->m_player2)
+        ensureFakePlayer(pl, false);
+    bool readyP2 = twoPlayers && ensureFakePlayer(pl, false) != nullptr;
 
+    LayerStateGuard state(pl);
+
+    if (state.isValid() && readyP1) {
         runPredictionBranchesForPlayer(
             pl,
+            state,
             true,
             simulateBoth,
             pl->m_levelSettings->m_platformerMode && platformerBothSides
         );
     }
 
-    if (pl->m_player2 && pl->m_gameState.m_isDualMode && pl->m_levelSettings->m_twoPlayerMode) {
-        if (ensureFakePlayer(pl, false)) {
-            runPredictionBranchesForPlayer(
-                pl,
-                false,
-                false,
-                pl->m_levelSettings->m_platformerMode && platformerBothSides
-            );
-        }
+    if (state.isValid() && readyP2) {
+        runPredictionBranchesForPlayer(
+            pl,
+            state,
+            false,
+            false,
+            pl->m_levelSettings->m_platformerMode && platformerBothSides
+        );
     }
 
     hideFakePlayer(t.m_fakePlayer1);
@@ -1810,7 +1833,6 @@ void ShowTrajectory::updateTrajectory(PlayLayer* pl) {
     int64_t totalMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - totalStart
     ).count();
-    g_lastTrajectoryRefreshMs = totalMs;
     if (shouldLogSlowTrajectory(totalMs)) {
         log::info(
             "Trajectory slow: total={}ms branches={} length={} dual={} tp={} bothSides={}",

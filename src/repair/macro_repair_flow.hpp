@@ -12,6 +12,8 @@ bool isTesting();
 
 bool interceptDeath();
 
+bool interceptCompletion();
+
 void onStep(PlayLayer* pl, int frame);
 
 void tick(PlayLayer* pl);

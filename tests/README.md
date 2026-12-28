@@ -14,7 +14,7 @@ node tests/extract_gdr_inputs.mjs "D:/Downloads3/Raw Concrete.gdr" tests/inputs.
 ./tests/macro_repair_engine_test.exe --fixture tests/inputs.tmp
 ```
 
-The fixture check covers input validation and cleanup. The simulated tests cover timing search and trial decisions. Neither runs Geometry Dash or verifies level physics. Remove the generated executable and input file after testing.
+The fixture check covers input validation, cleanup and, for macros recorded in practice mode, whether the search can undo timing offsets added after some of the checkpoints. The simulated tests cover timing search and trial decisions. Neither runs Geometry Dash or verifies level physics. Remove the generated executable and input file after testing.
 
 To check the supplied macro and level together, run
 

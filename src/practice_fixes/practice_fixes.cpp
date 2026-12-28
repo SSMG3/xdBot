@@ -2,10 +2,12 @@
 #include <algorithm>
 #include <array>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <vector>
 #include "checkpoint.hpp"
+#include "history_snapshot.hpp"
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
@@ -86,6 +88,27 @@ void restoreHeldButtons(PlayLayer* pl, const HeldButtonState& held) {
         applyPlayer(pl->m_player2, held.p2Holding, held.p2Left, held.p2Right, pl->m_isPlatformer, true);
 }
 
+bool sameFrameData(gdr_legacy::FrameData const& a, gdr_legacy::FrameData const& b) {
+    return a.pos.x == b.pos.x && a.pos.y == b.pos.y && a.rotation == b.rotation &&
+           a.rotate == b.rotate && a.yVelocity == b.yVelocity && a.xVelocity == b.xVelocity;
+}
+
+bool sameFrameFix(gdr_legacy::FrameFix const& a, gdr_legacy::FrameFix const& b) {
+    return a.frame == b.frame && sameFrameData(a.p1, b.p1) && sameFrameData(a.p2, b.p2);
+}
+
+HistorySnapshot<input> snapshotInputs(std::vector<input> const& inputs) {
+    static std::shared_ptr<std::vector<input>> shared;
+    return {inputs, shared, std::equal_to<input>{}};
+}
+
+HistorySnapshot<gdr_legacy::FrameFix> snapshotFrameFixes(
+    std::vector<gdr_legacy::FrameFix> const& frameFixes
+) {
+    static std::shared_ptr<std::vector<gdr_legacy::FrameFix>> shared;
+    return {frameFixes, shared, sameFrameFix};
+}
+
 struct PracticeCheckpointData {
     CheckpointObject* checkpoint = nullptr;
     geode::Ref<CheckpointObject> retainedCheckpoint;
@@ -100,8 +123,8 @@ struct PracticeCheckpointData {
     double schedulerOverflow = 0.0;
     size_t currentAction = 0;
     size_t currentFrameFix = 0;
-    std::vector<input> inputs;
-    std::vector<gdr_legacy::FrameFix> frameFixes;
+    HistorySnapshot<input> inputs;
+    HistorySnapshot<gdr_legacy::FrameFix> frameFixes;
     std::unordered_map<int, int> persistentItemMap;
     std::array<float, 2000> varianceValues = {};
     std::vector<GameObject*> calcNonEffectObjects;
@@ -141,8 +164,8 @@ struct PracticeCheckpointData {
         schedulerOverflow = bot.updater.overflow;
         currentAction = bot.currentAction;
         currentFrameFix = bot.currentFrameFix;
-        inputs = bot.replay.inputs;
-        frameFixes = bot.replay.frameFixes;
+        inputs = snapshotInputs(bot.replay.inputs);
+        frameFixes = snapshotFrameFixes(bot.replay.frameFixes);
     }
 
     void apply(PlayerObject* p1Obj, PlayerObject* p2Obj, PlayLayer* plObj) const {
@@ -185,8 +208,8 @@ struct PracticeCheckpointData {
             bot.currentFrameFix = currentFrameFix;
 
             if (bot.state == state::recording) {
-                bot.replay.inputs = inputs;
-                bot.replay.frameFixes = frameFixes;
+                inputs.restore(bot.replay.inputs);
+                frameFixes.restore(bot.replay.frameFixes);
             }
 
             bot.ignoreRecordAction = previousIgnore;
@@ -206,8 +229,8 @@ struct PracticeCheckpointData {
         bot.updater.overflow = schedulerOverflow;
 
         if (bot.state == state::recording) {
-            bot.replay.inputs = inputs;
-            bot.replay.frameFixes = frameFixes;
+            inputs.restore(bot.replay.inputs);
+            frameFixes.restore(bot.replay.frameFixes);
         }
 
         int targetFrame = frame - frameOffset;
@@ -240,6 +263,11 @@ struct PracticeCheckpointData {
 static std::deque<PracticeCheckpointData>& storedFrameStepperFrames() {
     static std::deque<PracticeCheckpointData> frames;
     return frames;
+}
+
+static bool& creatingFrameStepperCheckpoint() {
+    static bool creating = false;
+    return creating;
 }
 
 static bool& loadingFrameStepperBackstep() {
@@ -277,7 +305,9 @@ void PracticeFix::saveFrameStepperFrame() {
     while (frames.size() >= maxStoredFrames)
         frames.pop_front();
 
+    creatingFrameStepperCheckpoint() = true;
     auto* checkpoint = pl->createCheckpoint();
+    creatingFrameStepperCheckpoint() = false;
     if (!checkpoint)
         return;
 
@@ -408,7 +438,8 @@ class $modify(FixPlayLayer, PlayLayer) {
 
     CheckpointObject* createCheckpoint() {
         auto* checkpoint = PlayLayer::createCheckpoint();
-        if (!checkpoint) return checkpoint;
+        // The frame stepper keeps its own data, so these are not practice checkpoints.
+        if (!checkpoint || creatingFrameStepperCheckpoint()) return checkpoint;
         bool shouldSave = PracticeFix::shouldEnable() || Bot::get().state == state::recording || Bot::get().state == state::playing;
         if (shouldSave) {
             PracticeCheckpointData data(
